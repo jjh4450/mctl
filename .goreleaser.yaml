@@ -1,0 +1,75 @@
+version: 2
+
+project_name: mctl
+
+before:
+  hooks:
+    - go vet ./...
+    - go test ./...
+
+builds:
+  - id: mctl
+    binary: mctl
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+  extra_files:
+    - glob: install.sh
+    - glob: install.ps1
+
+release:
+  extra_files:
+    - glob: install.sh
+    - glob: install.ps1
+
+changelog:
+  use: github-native
+
+homebrew_casks:
+  - name: mctl
+    homepage: https://github.com/jjh4450/mctl
+    binaries:
+      - mctl
+    directory: Casks
+    repository:
+      owner: jjh4450
+      name: mctl
+      branch: main
+    commit_author:
+      name: github-actions[bot]
+      email: 41898282+github-actions[bot]@users.noreply.github.com
+
+scoops:
+  - name: mctl
+    homepage: https://github.com/jjh4450/mctl
+    directory: bucket
+    repository:
+      owner: jjh4450
+      name: mctl
+      branch: main
+    commit_author:
+      name: github-actions[bot]
+      email: 41898282+github-actions[bot]@users.noreply.github.com

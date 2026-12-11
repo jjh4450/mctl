@@ -1,0 +1,186 @@
+package ui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/jjh4450/mctl/internal/aws"
+)
+
+func key(s string) tea.KeyMsg {
+	switch s {
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case " ":
+		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+}
+
+func update(m model, msg tea.Msg) model {
+	next, _ := m.Update(msg)
+	return next.(model)
+}
+
+func menuModel(state string) model {
+	m := model{state: State{Profile: "mc"}, stage: stChecking, width: 80, height: 24}
+	return update(m, serverMsg{server: aws.Server{ID: "i-1", State: state, IP: "1.2.3.4"}})
+}
+
+func pick(t *testing.T, m model, k kind) model {
+	t.Helper()
+	for i, it := range m.items {
+		if it.kind == k {
+			m.cursor = i
+			return update(m, key("enter"))
+		}
+	}
+	t.Fatalf("menu has no item of kind %d", k)
+	return m
+}
+
+func has(items []item, k kind) bool {
+	for _, it := range items {
+		if it.kind == k {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMenuFollowsPowerState(t *testing.T) {
+	if m := menuModel("running"); !has(m.items, kStop) || has(m.items, kStart) {
+		t.Error("a running server offers stop, not start")
+	}
+	if m := menuModel("stopped"); !has(m.items, kStart) || has(m.items, kStop) || has(m.items, kWho) {
+		t.Error("a stopped server offers only start")
+	}
+	if m := menuModel("pending"); has(m.items, kStart) || has(m.items, kStop) {
+		t.Error("a transitioning server offers no power action")
+	}
+}
+
+func TestStopAsksFirst(t *testing.T) {
+	m := pick(t, menuModel("running"), kStop)
+	if m.stage != stConfirm {
+		t.Fatalf("stop must ask for confirmation, got stage %d", m.stage)
+	}
+	if back := update(m, key("esc")); back.stage != stMenu {
+		t.Error("esc cancels the stop")
+	}
+	next, cmd := m.Update(key("enter"))
+	if next.(model).stage != stBusy || cmd == nil {
+		t.Error("enter confirms the stop and starts it")
+	}
+}
+
+func TestSayKeepsSpaces(t *testing.T) {
+	m := pick(t, menuModel("running"), kSay)
+	for _, k := range []string{"hello", " ", "world"} {
+		m = update(m, key(k))
+	}
+	if m.input != "hello world" {
+		t.Fatalf("input = %q", m.input)
+	}
+	r, _, ok := inputRemote(kSay, m.input)
+	if !ok || r.command != `docker exec mc rcon-cli 'say hello world'` {
+		t.Errorf("command = %q", r.command)
+	}
+}
+
+func TestInputIsQuotedForTheShell(t *testing.T) {
+	r, _, ok := inputRemote(kCommand, `/say it's; rm -rf / $(id)`)
+	want := `docker exec mc rcon-cli 'say it'\''s; rm -rf / $(id)'`
+	if !ok || r.command != want {
+		t.Errorf("command = %q, want %q", r.command, want)
+	}
+}
+
+func TestOpAcceptsAnyNicknameWithoutSpaces(t *testing.T) {
+	if _, msg, ok := inputRemote(kOp, "two names"); ok || msg == "" {
+		t.Error("a nickname with a space must be rejected with a reason")
+	}
+	// 형식은 제한하지 않는다. 셸로 넘어갈 때는 따옴표로 감싸진다.
+	for _, name := range []string{"Steve_01", ".BedrockUser", "ab", "한글닉네임"} {
+		r, _, ok := inputRemote(kOp, " "+name+" ")
+		if !ok || !strings.HasSuffix(r.command, "'op "+name+"'") {
+			t.Errorf("%q: ok=%v command=%q", name, ok, r.command)
+		}
+	}
+}
+
+func TestAnyServerCommandPassesThrough(t *testing.T) {
+	if !has(mainMenu("running"), kCommand) {
+		t.Fatal("running a server command is on the main menu")
+	}
+	for _, c := range []string{"spark tps", "/lp user Steve permission set x true", `execute as @a run say "hi"`, "create:train list"} {
+		r, _, ok := inputRemote(kCommand, c)
+		want := "docker exec mc rcon-cli " + aws.Quote(strings.TrimPrefix(c, "/"))
+		if !ok || r.command != want {
+			t.Errorf("%q: ok=%v command=%q, want %q", c, ok, r.command, want)
+		}
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	cases := map[string]string{
+		"active\nUp 5 minutes (healthy)":           "준비됐습니다",
+		"active\nUp 20 seconds (health: starting)": "불러오는 중",
+		"active\nUp 3 minutes (unhealthy)":         "문제가 있습니다",
+		"inactive\n":                               "떠 있지 않습니다",
+	}
+	for out, want := range cases {
+		if got := summarize(kStatus, out); !strings.Contains(got, want) {
+			t.Errorf("summarize(%q) = %q, want it to contain %q", out, got, want)
+		}
+	}
+	if got := summarize(kLogs, "Up 5 minutes (healthy)"); got != "" {
+		t.Errorf("logs need no summary, got %q", got)
+	}
+}
+
+func TestExpiredCredentialsAskForLoginOnce(t *testing.T) {
+	m := model{state: State{Profile: "mc"}, stage: stChecking}
+	m = update(m, checkMsg{err: errors.New("expired")})
+	if m.result.Action != Login || !m.state.LoginTried {
+		t.Fatal("first failure must hand off to aws login")
+	}
+	m = update(m, checkMsg{err: errors.New("expired")})
+	if m.stage != stError {
+		t.Error("a second failure shows the error instead of looping")
+	}
+}
+
+func TestNotDeployedIsExplained(t *testing.T) {
+	m := model{state: State{Profile: "mc"}, stage: stChecking, account: "123"}
+	m = update(m, serverMsg{err: aws.ErrNotDeployed})
+	if m.stage != stError || !strings.Contains(m.View(), "서버를 찾지 못했습니다") {
+		t.Errorf("view = %q", m.View())
+	}
+}
+
+func TestLongOutputScrolls(t *testing.T) {
+	m := menuModel("running")
+	lines := make([]string, 100)
+	for i := range lines {
+		lines[i] = "line"
+	}
+	m = update(m, remoteMsg{kind: kLogs, title: "logs", text: strings.Join(lines, "\n")})
+	if m.stage != stOutput || m.outTop != m.maxTop() || m.outTop == 0 {
+		t.Fatalf("output starts at the newest lines: top=%d max=%d", m.outTop, m.maxTop())
+	}
+	m = update(m, key("g"))
+	if m.outTop != 0 {
+		t.Error("g jumps to the first line")
+	}
+	if strings.Count(m.View(), "line") != m.outHeight() {
+		t.Error("only one screenful is drawn")
+	}
+}
