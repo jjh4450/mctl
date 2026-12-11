@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -40,6 +42,9 @@ type Server struct {
 	IP        string `json:"ip"`
 	Type      string `json:"type"`
 	Lifecycle string `json:"lifecycle"` // "spot" for Spot instances, empty for on-demand
+	// ConfigURL is the instance's ConfigUrl tag: the web page where the server's settings
+	// file is edited. Empty when the tag is not set.
+	ConfigURL string `json:"config"`
 }
 
 // Address is what players type into Minecraft. It is empty while the instance has no public IP.
@@ -104,12 +109,45 @@ func LoginCmd(profile string) *exec.Cmd {
 	return exec.Command("aws", args...)
 }
 
+var configURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9._/-]+$`)
+
+// ValidConfigURL reports whether a ConfigUrl tag value is safe to open. Only plain GitHub
+// links pass, so a tag cannot make mctl open anything else or smuggle shell characters.
+func ValidConfigURL(u string) bool { return configURL.MatchString(u) }
+
+// BrowserCmd returns the command that opens url in the default browser on goos, or nil when
+// the URL is not a valid config link.
+func BrowserCmd(url, goos string, wsl bool) *exec.Cmd {
+	if !ValidConfigURL(url) {
+		return nil
+	}
+	switch {
+	case wsl:
+		return exec.Command("cmd.exe", "/c", "start", "", url)
+	case goos == "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case goos == "darwin":
+		return exec.Command("open", url)
+	default:
+		return exec.Command("xdg-open", url)
+	}
+}
+
+// OpenBrowser opens url in the default browser. It does not wait for the browser.
+func OpenBrowser(url string) error {
+	cmd := BrowserCmd(url, runtime.GOOS, os.Getenv("WSL_DISTRO_NAME") != "")
+	if cmd == nil {
+		return errors.New("invalid config link")
+	}
+	return cmd.Start()
+}
+
 // FindServer looks the instance up by its Name tag. Terminated instances are left out.
 func FindServer(profile string) (Server, error) {
 	out, err := run("ec2", "describe-instances",
 		"--filters", "Name=tag:Name,Values="+ServerName(),
 		"Name=instance-state-name,Values=pending,running,stopping,stopped",
-		"--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,ip:PublicIpAddress,type:InstanceType,lifecycle:InstanceLifecycle}",
+		"--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,ip:PublicIpAddress,type:InstanceType,lifecycle:InstanceLifecycle,config:Tags[?Key=='ConfigUrl']|[0].Value}",
 		"--output", "json", "--region", Region(), "--profile", profile)
 	if err != nil {
 		return Server{}, err

@@ -46,3 +46,28 @@ func TestEnvOverrides(t *testing.T) {
 		t.Errorf("login=%q", LoginRegion())
 	}
 }
+
+func TestParseServersReadsConfigTag(t *testing.T) {
+	s, err := parseServers(`[{"id":"i-1","state":"running","ip":"1.2.3.4","type":"t3.large","lifecycle":"spot","config":"https://github.com/a/b/edit/main/server.yml"}]`)
+	if err != nil || s.ConfigURL != "https://github.com/a/b/edit/main/server.yml" {
+		t.Fatalf("server = %+v, err = %v", s, err)
+	}
+	s, err = parseServers(`[{"id":"i-1","state":"running","config":null}]`)
+	if err != nil || s.ConfigURL != "" {
+		t.Fatalf("missing tag: %+v, %v", s, err)
+	}
+}
+
+func TestBrowserCmdPerPlatform(t *testing.T) {
+	const url = "https://github.com/a/b/edit/main/server.yml"
+	for _, c := range []struct {
+		goos string
+		wsl  bool
+		bin  string
+	}{{"linux", false, "xdg-open"}, {"darwin", false, "open"}, {"windows", false, "rundll32"}, {"linux", true, "cmd.exe"}} {
+		cmd := BrowserCmd(url, c.goos, c.wsl)
+		if cmd == nil || cmd.Args[0] != c.bin || cmd.Args[len(cmd.Args)-1] != url {
+			t.Errorf("%s wsl=%v: %v", c.goos, c.wsl, cmd)
+		}
+	}
+}

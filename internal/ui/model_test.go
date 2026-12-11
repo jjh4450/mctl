@@ -184,3 +184,85 @@ func TestLongOutputScrolls(t *testing.T) {
 		t.Error("only one screenful is drawn")
 	}
 }
+
+func TestProfileNameAcceptsEnglishOnly(t *testing.T) {
+	m := model{stage: stProfileInput}
+	for _, k := range []string{"m", "ㅡㅊ", "c", " ", "-", "한글", "2", "_a.b", "!"} {
+		m = update(m, key(k))
+	}
+	if m.input != "mc-2_a.b" {
+		t.Fatalf("input = %q", m.input)
+	}
+	if m.inputMsg == "" {
+		t.Error("rejected characters should explain why")
+	}
+	if !strings.Contains(m.View(), "한/영") {
+		t.Error("the hint should be visible")
+	}
+	m = update(m, key("x"))
+	if m.inputMsg != "" || m.input != "mc-2_a.bx" {
+		t.Errorf("valid typing should clear the hint: %q %q", m.inputMsg, m.input)
+	}
+}
+
+func TestConfigOpensTheTaggedPage(t *testing.T) {
+	const url = "https://github.com/someone/server-repo/edit/main/server.yml"
+	for _, state := range []string{"running", "stopped"} {
+		var opened []string
+		m := menuModel(state)
+		m.server.ConfigURL = url
+		m.openURL = func(u string) error { opened = append(opened, u); return nil }
+
+		for i, it := range m.items {
+			if it.kind == kConfig {
+				m.cursor = i
+			}
+		}
+		next, cmd := m.Update(key("enter"))
+		if cmd == nil {
+			t.Fatalf("%s: config menu did nothing", state)
+		}
+		m = update(next.(model), cmd())
+		if len(opened) != 1 || opened[0] != url {
+			t.Errorf("%s: opened = %v", state, opened)
+		}
+		view := m.View()
+		for _, want := range []string{url, "pull request", "서버 재시작"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("%s: guide is missing %q", state, want)
+			}
+		}
+	}
+}
+
+func TestConfigNeverOpensAnUnsafeLink(t *testing.T) {
+	for _, bad := range []string{"", "http://github.com/a/b", "https://evil.example/a", "https://github.com/a/b & calc", "https://github.com/a/b?x=1"} {
+		opened := false
+		m := menuModel("running")
+		m.server.ConfigURL = bad
+		m.openURL = func(string) error { opened = true; return nil }
+		if cmd := aws.BrowserCmd(bad, "linux", false); cmd != nil {
+			t.Errorf("BrowserCmd(%q) should be nil", bad)
+		}
+		for i, it := range m.items {
+			if it.kind == kConfig {
+				m.cursor = i
+			}
+		}
+		next, cmd := m.Update(key("enter"))
+		m = update(next.(model), cmd())
+		if opened {
+			t.Errorf("opened unsafe link %q", bad)
+		}
+		if !strings.Contains(m.View(), "등록돼 있지 않습니다") {
+			t.Errorf("%q: should explain that no page is registered", bad)
+		}
+	}
+}
+
+func TestConfigShowsTheLinkWhenTheBrowserFails(t *testing.T) {
+	const url = "https://github.com/someone/server-repo/edit/main/server.yml"
+	if !strings.Contains(configGuide(url, false), "복사해") || !strings.Contains(configGuide(url, false), url) {
+		t.Error("a failed open should ask the user to copy the link")
+	}
+}
