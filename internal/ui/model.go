@@ -93,6 +93,8 @@ type model struct {
 	confirm  kind
 	busy     string
 
+	// openURL opens a link in the browser. Tests replace it.
+	openURL    func(string) error
 	outTitle   string
 	outSummary string
 	outLines   []string
@@ -105,7 +107,7 @@ type model struct {
 }
 
 func newModel(state State) model {
-	m := model{state: state, profiles: aws.Profiles(), width: 80, height: 24}
+	m := model{state: state, profiles: aws.Profiles(), width: 80, height: 24, openURL: aws.OpenBrowser}
 	switch {
 	case state.Profile != "":
 		m.stage = stChecking
@@ -233,6 +235,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.outLines = strings.Split(strings.ReplaceAll(msg.text, "\t", "    "), "\n")
 		}
 		m.outTop = m.maxTop() // 최신 줄이 보이도록 맨 아래에서 시작한다.
+		if msg.kind == kConfig {
+			m.outTop = 0 // 안내문은 처음부터 읽는다.
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -277,11 +282,32 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	default:
 		if typing && (msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace) {
-			m.input += string(msg.Runes)
 			m.inputMsg = ""
+			if m.stage == stProfileInput {
+				// 프로필 이름은 영어로만 받는다. 한글 입력 상태로 치는 실수를 바로 알려 준다.
+				kept := profileRunes(msg.Runes)
+				if len(kept) != len(msg.Runes) {
+					m.inputMsg = "프로필 이름에는 영어, 숫자, - _ . 만 쓸 수 있습니다. 한/영 키를 확인하세요."
+				}
+				m.input += string(kept)
+				return m, nil
+			}
+			m.input += string(msg.Runes)
 		}
 	}
 	return m, nil
+}
+
+// profileRunes keeps only the characters allowed in a profile name: ASCII letters, digits, - _ .
+func profileRunes(in []rune) []rune {
+	out := make([]rune, 0, len(in))
+	for _, r := range in {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (m model) scroll(key string) (tea.Model, tea.Cmd) {
@@ -429,6 +455,12 @@ func (m model) choose(k kind) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case kRefresh:
 		return m.toMenu()
+	case kConfig:
+		url, open := m.server.ConfigURL, m.openURL
+		return m, func() tea.Msg {
+			opened := aws.ValidConfigURL(url) && open != nil && open(url) == nil
+			return remoteMsg{kind: kConfig, title: "서버 설정 바꾸기", text: configGuide(url, opened)}
+		}
 	}
 	return m, nil
 }
@@ -444,9 +476,12 @@ func (m model) selectProfile(name string) (tea.Model, tea.Cmd) {
 	return m, checkCmd(name)
 }
 
+// Version is shown next to the title. main sets it from the release tag.
+var Version = "dev"
+
 func (m model) View() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("마인크래프트 서버 관리") + "\n\n")
+	b.WriteString(titleStyle.Render("마인크래프트 서버 관리") + dimStyle.Render("  mctl "+Version) + "\n\n")
 
 	switch m.stage {
 	case stProfile:
@@ -458,8 +493,11 @@ func (m model) View() string {
 		b.WriteString(help("↑↓ 이동  Enter 선택  q 종료"))
 
 	case stProfileInput:
-		b.WriteString("프로필 이름을 입력하세요. 없는 이름이면 로그인하면서 새로 만듭니다.\n\n")
+		b.WriteString("프로필 이름을 영어로 입력하세요. 없는 이름이면 로그인하면서 새로 만듭니다.\n\n")
 		b.WriteString("> " + m.input + "█\n")
+		if m.inputMsg != "" {
+			b.WriteString(errStyle.Render(m.inputMsg) + "\n")
+		}
 		b.WriteString(help("Enter 확인  Esc 뒤로  Ctrl+C 종료"))
 
 	case stChecking:

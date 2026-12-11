@@ -26,6 +26,7 @@ const (
 	kBootLog
 	kRefresh
 	kBack
+	kConfig
 )
 
 // item is one menu row. desc explains it to someone who has never used a terminal.
@@ -47,6 +48,7 @@ func mainMenu(state string) []item {
 			{"관리자 권한 주기", "닉네임을 입력하면 그 사람이 게임 안에서 명령어를 쓸 수 있게 됩니다.", kOp},
 			{"서버 명령 실행", "모드가 추가한 명령을 포함해 서버의 모든 명령을 쓸 수 있습니다. 예: whitelist add 닉네임", kCommand},
 			{"서버 기록 보기", "서버가 남긴 최근 기록입니다. 접속이 안 되거나 오류가 날 때 봅니다.", kLogs},
+			{"서버 설정 바꾸기", "버전, 모드, 메모리 같은 설정 파일을 웹 브라우저에서 엽니다. 바꾼 뒤에는 서버 재시작이 필요합니다.", kConfig},
 			{"서버 재시작", "모드나 설정을 바꾼 뒤에 누릅니다. 접속 중인 사람은 잠시 끊깁니다.", kRestart},
 			{"서버 끄기", "월드를 저장하고 끕니다. 꺼 둔 동안에는 요금이 거의 나오지 않습니다.", kStop},
 			{"고급 메뉴", "서버 콘솔, 서버 컴퓨터 접속, 설치 기록.", kAdvanced},
@@ -55,6 +57,7 @@ func mainMenu(state string) []item {
 	case "stopped":
 		return []item{
 			{"서버 켜기", "켜고 나서 접속할 수 있을 때까지 2~3분 걸립니다. 켜져 있는 동안 요금이 나옵니다.", kStart},
+			{"서버 설정 바꾸기", "버전, 모드, 메모리 같은 설정 파일을 웹 브라우저에서 엽니다. 다음에 켤 때 반영됩니다.", kConfig},
 			{"새로고침", "서버 상태를 다시 불러옵니다.", kRefresh},
 		}
 	default:
@@ -71,6 +74,39 @@ func advancedMenu() []item {
 		{"설치 기록 보기", "서버를 처음 만들 때의 설치 기록입니다. 게임 서버가 아예 안 뜰 때 봅니다.", kBootLog},
 		{"뒤로", "", kBack},
 	}
+}
+
+// configGuide is shown after the settings page is opened. url is empty or invalid when the
+// server has no usable ConfigUrl tag; opened says whether the browser could be started.
+func configGuide(url string, opened bool) string {
+	if !aws.ValidConfigURL(url) {
+		return strings.Join([]string{
+			"이 서버에는 설정 페이지 주소가 등록돼 있지 않습니다.",
+			"",
+			"서버를 만든 사람에게 설정 파일(server.yml)이 있는 곳을 물어보세요.",
+			"(서버 인스턴스의 ConfigUrl 태그에 GitHub 주소를 넣으면 이 메뉴가 그 주소를 엽니다.)",
+		}, "\n")
+	}
+	head := "웹 브라우저에 설정 파일을 열었습니다."
+	if !opened {
+		head = "브라우저를 자동으로 열지 못했습니다. 아래 주소를 복사해 브라우저에 붙여 넣으세요."
+	}
+	return strings.Join([]string{
+		head,
+		"",
+		"  " + url,
+		"",
+		"바꾸는 순서",
+		"  1. 열린 페이지에서 설정을 고칩니다. (GitHub 로그인이 필요합니다)",
+		"  2. 오른쪽 위 Commit changes 를 누르고,",
+		"     Create a new branch ... and start a pull request 를 고른 뒤 Propose changes 를 누릅니다.",
+		"  3. Create pull request 를 누르고 1~2분 기다리면 검사 결과(plan)가 달립니다.",
+		"  4. 검사가 초록색이면 Merge pull request 를 누릅니다.",
+		"  5. 1~2분 뒤 이 프로그램에서 서버 재시작을 누르면 반영됩니다.",
+		"",
+		"서버 재시작 전까지는 지금 설정 그대로 돌아갑니다.",
+		"검사가 빨간색이면 머지하지 말고, 고친 내용을 다시 확인하세요.",
+	}, "\n")
 }
 
 // prompt describes a text input screen.
