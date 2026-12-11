@@ -266,3 +266,14 @@ func TestConfigShowsTheLinkWhenTheBrowserFails(t *testing.T) {
 		t.Error("a failed open should ask the user to copy the link")
 	}
 }
+
+func TestViewShowsVersion(t *testing.T) {
+	old := Version
+	defer func() { Version = old }()
+	Version = "v9.8.7"
+	for _, m := range []model{{stage: stProfile}, menuModel("running"), menuModel("stopped")} {
+		if !strings.Contains(m.View(), "mctl v9.8.7") {
+			t.Errorf("stage %v: version is not shown", m.stage)
+		}
+	}
+}

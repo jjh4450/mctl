@@ -15,7 +15,19 @@ import (
 	"github.com/jjh4450/mctl/internal/ui"
 )
 
+// version is set at release time with -ldflags "-X main.version=...". Local builds show "dev".
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-v", "--version", "version":
+			fmt.Println("mctl " + version)
+			return
+		}
+	}
+	ui.Version = version
+
 	// aws CLI 는 모든 기능에 필요하다. Session Manager 플러그인은 콘솔과 셸에만 필요하므로
 	// 없어도 실행은 하고, 미리 알려만 준다.
 	if _, err := exec.LookPath("aws"); err != nil {

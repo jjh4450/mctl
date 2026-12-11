@@ -476,9 +476,12 @@ func (m model) selectProfile(name string) (tea.Model, tea.Cmd) {
 	return m, checkCmd(name)
 }
 
+// Version is shown next to the title. main sets it from the release tag.
+var Version = "dev"
+
 func (m model) View() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("마인크래프트 서버 관리") + "\n\n")
+	b.WriteString(titleStyle.Render("마인크래프트 서버 관리") + dimStyle.Render("  mctl "+Version) + "\n\n")
 
 	switch m.stage {
 	case stProfile:
