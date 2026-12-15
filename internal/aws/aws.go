@@ -206,7 +206,19 @@ func RunRemote(profile, id, command string, timeout time.Duration) (string, erro
 		"--region", Region(), "--profile", profile)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
+	// 플러그인은 입력이 닫혀 있으면 "Cannot perform start session: EOF" 로 바로 끝난다.
+	// 비대화형 세션은 입력을 쓰지 않지만, 끝날 때까지 열린 파이프를 준다.
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer stdinW.Close()
+	cmd.Stdin = stdinR
+	runErr := cmd.Start()
+	stdinR.Close()
+	if runErr == nil {
+		runErr = cmd.Wait()
+	}
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("%s 안에 끝나지 않았습니다", timeout)
 	}
