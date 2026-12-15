@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,14 +232,12 @@ func RunRemote(profile, id, command string, timeout time.Duration) (string, erro
 // report the exit status of what it ran.
 const exitMarker = "__MCTL_EXIT="
 
-// sessionCommand turns a shell script into the single command a session runs. The session
-// agent does not use a shell and splits the command on spaces, so the script travels
-// base64-encoded in one word with no spaces or quotes, and bash on the server decodes it.
-// The script runs as root, like Run Command did, with stdin closed and stderr merged.
+// sessionCommand turns a shell script into the command a session runs. The session agent
+// splits the command with shlex (POSIX shell quoting) and runs it without a shell, so the
+// script goes to bash as one single-quoted argument. It runs as root, like Run Command did,
+// with stdin closed and stderr merged.
 func sessionCommand(script string) string {
-	wrapped := "(\n" + script + "\n) </dev/null 2>&1\necho " + exitMarker + "$?\n"
-	enc := base64.StdEncoding.EncodeToString([]byte(wrapped))
-	return "sudo bash -c echo${IFS}" + enc + "|base64${IFS}-d|bash"
+	return "sudo bash -c " + Quote("(\n"+script+"\n) </dev/null 2>&1\necho "+exitMarker+"$?")
 }
 
 // parseSessionOutput strips the plugin's own session lines from out and reads the exit
