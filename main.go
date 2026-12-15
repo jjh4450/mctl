@@ -28,8 +28,8 @@ func main() {
 	}
 	ui.Version = version
 
-	// aws CLI 는 모든 기능에 필요하다. Session Manager 플러그인은 콘솔과 셸에만 필요하므로
-	// 없어도 실행은 하고, 미리 알려만 준다.
+	// aws CLI 는 모든 기능에 필요하다. Session Manager 플러그인은 서버 켜기와 끄기 말고는 다 필요하지만,
+	// 없어도 켜고 끌 수는 있으므로 실행은 하고, 필요한 메뉴를 고를 때 알려 준다.
 	if _, err := exec.LookPath("aws"); err != nil {
 		fmt.Fprintln(os.Stderr, install.Hint("aws", runtime.GOOS))
 		if _, err := exec.LookPath("session-manager-plugin"); err != nil {
@@ -88,13 +88,13 @@ func main() {
 }
 
 // havePlugin reports whether the Session Manager plugin is installed, explaining how to get it
-// when it is not. Only the console and the shell need it.
+// when it is not.
 func havePlugin() bool {
 	if _, err := exec.LookPath("session-manager-plugin"); err == nil {
 		return true
 	}
 	fmt.Fprintln(os.Stderr, "\n"+install.Hint("session-manager-plugin", runtime.GOOS))
-	fmt.Fprintln(os.Stderr, "설치 후 터미널을 새로 열고 다시 실행하세요. 다른 메뉴는 플러그인 없이도 쓸 수 있습니다.")
+	fmt.Fprintln(os.Stderr, "설치 후 터미널을 새로 열고 다시 실행하세요. 서버 켜기와 끄기는 플러그인 없이도 쓸 수 있습니다.")
 	pause()
 	return false
 }

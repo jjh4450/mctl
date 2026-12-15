@@ -4,6 +4,9 @@ package aws
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +15,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jjh4450/mctl/internal/install"
 )
 
 // Region is where the server runs. Override with MC_REGION.
@@ -178,62 +184,92 @@ func power(profile, id, action string) error {
 	return err
 }
 
-// RunRemote runs a shell command on the instance through SSM Run Command and waits for it.
-// It needs no Session Manager plugin. The returned text is stdout followed by stderr.
+// RunRemote runs a shell command as root on the instance and waits for it. The returned text
+// is stdout and stderr together.
+//
+// It goes through a Session Manager session (AWS-StartNonInteractiveCommand), so it needs the
+// Session Manager plugin. Run Command (ssm:SendCommand) is not used: in accounts created
+// from an AWS Settings project it ends in AccessDenied even for administrators, most likely
+// because of an organization policy, while sessions stay allowed.
 func RunRemote(profile, id, command string, timeout time.Duration) (string, error) {
-	params, err := json.Marshal(map[string][]string{"commands": {command}})
+	if _, err := exec.LookPath("session-manager-plugin"); err != nil {
+		return "", errors.New(install.Hint("session-manager-plugin", runtime.GOOS))
+	}
+	params, err := json.Marshal(map[string][]string{"command": {sessionCommand(command)}})
 	if err != nil {
 		return "", err
 	}
-	out, err := run("ssm", "send-command", "--instance-ids", id,
-		"--document-name", "AWS-RunShellScript", "--parameters", string(params),
-		"--query", "Command.CommandId", "--output", "text",
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "aws", "ssm", "start-session", "--target", id,
+		"--document-name", "AWS-StartNonInteractiveCommand", "--parameters", string(params),
 		"--region", Region(), "--profile", profile)
-	if err != nil {
-		return "", err
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("%s 안에 끝나지 않았습니다", timeout)
 	}
-	commandID := strings.TrimSpace(out)
 
-	deadline := time.Now().Add(timeout)
-	for {
-		time.Sleep(2 * time.Second)
-		inv, err := invocation(profile, id, commandID)
-		// 호출 직후에는 조회가 아직 안 될 수 있다. 실패는 대기로 본다.
-		if err == nil && !inv.pending() {
-			text := strings.TrimRight(inv.Stdout+inv.Stderr, "\n")
-			if inv.Status != "Success" {
-				return text, fmt.Errorf("명령이 %s 상태로 끝났습니다", inv.Status)
-			}
-			return text, nil
+	text, code, ok := parseSessionOutput(stdout.String())
+	if !ok {
+		// 세션이 열리지 않았다 (서버가 꺼져 있거나 권한이 없다). aws CLI 의 설명을 그대로 보여 준다.
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", errors.New(msg)
 		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("%s 안에 끝나지 않았습니다 (command id: %s)", timeout, commandID)
+		if runErr != nil {
+			return "", runErr
 		}
+		return text, errors.New("명령 결과를 받지 못했습니다. 연결이 중간에 끊겼을 수 있습니다")
 	}
-}
-
-type invocationResult struct {
-	Status string `json:"Status"`
-	Stdout string `json:"StandardOutputContent"`
-	Stderr string `json:"StandardErrorContent"`
-}
-
-func (r invocationResult) pending() bool {
-	switch r.Status {
-	case "Pending", "InProgress", "Delayed":
-		return true
+	if code != 0 {
+		return text, fmt.Errorf("명령이 종료 코드 %d 로 끝났습니다", code)
 	}
-	return false
+	return text, nil
 }
 
-func invocation(profile, id, commandID string) (invocationResult, error) {
-	out, err := run("ssm", "get-command-invocation", "--command-id", commandID, "--instance-id", id,
-		"--output", "json", "--region", Region(), "--profile", profile)
+// exitMarker is printed after the command with its exit status, because a session does not
+// report the exit status of what it ran.
+const exitMarker = "__MCTL_EXIT="
+
+// sessionCommand turns a shell script into the single command a session runs. The session
+// agent does not use a shell and splits the command on spaces, so the script travels
+// base64-encoded in one word with no spaces or quotes, and bash on the server decodes it.
+// The script runs as root, like Run Command did, with stdin closed and stderr merged.
+func sessionCommand(script string) string {
+	wrapped := "(\n" + script + "\n) </dev/null 2>&1\necho " + exitMarker + "$?\n"
+	enc := base64.StdEncoding.EncodeToString([]byte(wrapped))
+	return "sudo bash -c echo${IFS}" + enc + "|base64${IFS}-d|bash"
+}
+
+// parseSessionOutput strips the plugin's own session lines from out and reads the exit
+// status. ok is false when the marker is missing, meaning the command did not finish.
+func parseSessionOutput(out string) (text string, code int, ok bool) {
+	out = strings.ReplaceAll(out, "\r\n", "\n")
+	var kept []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Starting session with SessionId:") ||
+			strings.HasPrefix(line, "Exiting session with sessionId:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	out = strings.Join(kept, "\n")
+
+	i := strings.LastIndex(out, exitMarker)
+	if i < 0 {
+		return strings.Trim(out, "\n"), 0, false
+	}
+	rest := out[i+len(exitMarker):]
+	if j := strings.IndexByte(rest, '\n'); j >= 0 {
+		rest = rest[:j]
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(rest))
 	if err != nil {
-		return invocationResult{}, err
+		return strings.Trim(out[:i], "\n"), 0, false
 	}
-	var r invocationResult
-	return r, json.Unmarshal([]byte(out), &r)
+	return strings.Trim(out[:i], "\n"), code, true
 }
 
 // ShellCmd opens a shell on the instance. It needs the Session Manager plugin.

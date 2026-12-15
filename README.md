@@ -9,7 +9,7 @@ AWS EC2 위에서 Docker(`itzg/minecraft-server`)로 돌아가는 마인크래�
 ## 필요한 것
 
 - AWS CLI v2: 없으면 실행 시 설치 링크를 출력하고 종료합니다.
-- [Session Manager 플러그인](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html): "서버 콘솔 열기"와 "서버 컴퓨터에 접속"에만 필요합니다. 없으면 그 메뉴를 고를 때 설치 링크를 보여 주고, 나머지 메뉴는 그대로 쓸 수 있습니다.
+- [Session Manager 플러그인](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html): 서버 켜기와 끄기를 뺀 모든 메뉴에 필요합니다. 없으면 그 메뉴를 고를 때 설치 링크를 보여 줍니다.
 
 | 운영체제 | AWS CLI v2 | Session Manager 플러그인 |
 | --- | --- | --- |
@@ -131,6 +131,7 @@ mctl
 - 인스턴스에 `Name` 태그(기본값 `mc-server`)가 붙어 있고 SSM 에이전트가 동작해야 합니다.
 - 마인크래프트 서버는 `mc` 라는 이름의 Docker 컨테이너로 떠 있어야 하고, 컨테이너 안에 `rcon-cli` 가 있어야 합니다(`itzg/minecraft-server` 이미지 기본 구성).
 - 서버 상태 확인과 재시작은 인스턴스의 systemd 서비스 `mc.service` 를 사용합니다.
+- 메뉴 명령은 세션 사용자(`ssm-user`)가 비밀번호 없이 `sudo` 를 쓸 수 있어야 합니다. Amazon Linux 는 기본으로 그렇게 되어 있습니다.
 
 ## 권한
 
@@ -138,8 +139,9 @@ mctl
 
 - 조회: `ec2:DescribeInstances`
 - 켜고 끄기: 대상 인스턴스에 `ec2:StartInstances`, `ec2:StopInstances`
-- 메뉴 명령: 대상 인스턴스와 `AWS-RunShellScript` 문서에 `ssm:SendCommand`, 그리고 `ssm:GetCommandInvocation`
-- 콘솔과 셸: 대상 인스턴스에 `ssm:StartSession`, 자기 세션에 `ssm:TerminateSession`
+- 메뉴 명령, 콘솔, 셸: 대상 인스턴스와 문서 `AWS-StartNonInteractiveCommand`, `AWS-StartInteractiveCommand`, `SSM-SessionManagerRunShell` 에 `ssm:StartSession`, 자기 세션에 `ssm:TerminateSession`
+
+메뉴 명령은 Run Command(`ssm:SendCommand`)를 쓰지 않습니다. AWS Settings 의 프로젝트로 만든 계정에서 Run Command 는 관리자 권한으로도 `AccessDenied` 로 끝나고 세션은 허용되는 것을 확인했기 때문입니다. 조직 정책 때문으로 보이지만 정책 내용은 확인하지 못했습니다.
 
 ## 설정
 
