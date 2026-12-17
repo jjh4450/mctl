@@ -277,3 +277,50 @@ func TestViewShowsVersion(t *testing.T) {
 		}
 	}
 }
+
+// 메뉴에서 이동이나 종료에 쓰는 글자(j, k, q, g)도 입력 중에는 그대로 들어가야 한다.
+func TestTypingKeepsMenuKeys(t *testing.T) {
+	m := pick(t, menuModel("running"), kOp)
+	for _, k := range []string{"j", "j", "h", "k", "q", "g", "G"} {
+		m = update(m, key(k))
+	}
+	if m.stage != stInput || m.input != "jjhkqgG" {
+		t.Fatalf("stage = %v, input = %q", m.stage, m.input)
+	}
+
+	p := model{stage: stProfileInput}
+	for _, k := range []string{"j", "k", "-", "q"} {
+		p = update(p, key(k))
+	}
+	if p.stage != stProfileInput || p.input != "jk-q" {
+		t.Fatalf("profile stage = %v, input = %q", p.stage, p.input)
+	}
+}
+
+func TestDeopRemovesOperator(t *testing.T) {
+	m := menuModel("running")
+	if !has(m.items, kOp) || !has(m.items, kDeop) {
+		t.Fatal("giving and removing operator rights are both on the main menu")
+	}
+	m = pick(t, m, kDeop)
+	for _, k := range []string{"jjh", "4450"} {
+		m = update(m, key(k))
+	}
+	r, _, ok := inputRemote(kDeop, m.input)
+	if !ok || r.command != `docker exec mc rcon-cli 'deop jjh4450'` {
+		t.Errorf("ok=%v command=%q", ok, r.command)
+	}
+	if _, msg, ok := inputRemote(kDeop, "two names"); ok || msg == "" {
+		t.Error("a nickname with a space must be rejected with a reason")
+	}
+}
+
+func TestMenuStillMovesWithJK(t *testing.T) {
+	m := menuModel("running")
+	m = update(m, key("j"))
+	m = update(m, key("j"))
+	m = update(m, key("k"))
+	if m.stage != stMenu || m.cursor != 1 {
+		t.Fatalf("stage = %v, cursor = %d", m.stage, m.cursor)
+	}
+}
