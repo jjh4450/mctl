@@ -251,11 +251,13 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
-	typing := m.stage == stProfileInput || m.stage == stInput
 	if m.stage == stBusy || m.stage == stChecking {
 		return m, nil
 	}
-	if !typing && key == "q" {
+	if m.stage == stProfileInput || m.stage == stInput {
+		return m.onTyping(msg)
+	}
+	if key == "q" {
 		return m, tea.Quit
 	}
 	if m.stage == stOutput {
@@ -264,37 +266,50 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "up", "k":
-		if !typing && m.cursor > 0 {
+		if m.cursor > 0 {
 			m.cursor--
 		}
 	case "down", "j":
-		if !typing && m.cursor < m.listLen()-1 {
+		if m.cursor < m.listLen()-1 {
 			m.cursor++
 		}
 	case "esc":
 		return m.back()
 	case "enter":
 		return m.enter()
+	}
+	return m, nil
+}
+
+// onTyping handles keys on a text input screen. Every letter goes into the text, including
+// j, k and q, which move the cursor or quit only on the other screens.
+func (m model) onTyping(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		return m.back()
+	case "enter":
+		return m.enter()
 	case "backspace":
-		if typing && m.input != "" {
+		if m.input != "" {
 			r := []rune(m.input)
 			m.input = string(r[:len(r)-1])
 		}
-	default:
-		if typing && (msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace) {
-			m.inputMsg = ""
-			if m.stage == stProfileInput {
-				// 프로필 이름은 영어로만 받는다. 한글 입력 상태로 치는 실수를 바로 알려 준다.
-				kept := profileRunes(msg.Runes)
-				if len(kept) != len(msg.Runes) {
-					m.inputMsg = "프로필 이름에는 영어, 숫자, - _ . 만 쓸 수 있습니다. 한/영 키를 확인하세요."
-				}
-				m.input += string(kept)
-				return m, nil
-			}
-			m.input += string(msg.Runes)
-		}
+		return m, nil
 	}
+	if msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace {
+		return m, nil
+	}
+	m.inputMsg = ""
+	if m.stage == stProfileInput {
+		// 프로필 이름은 영어로만 받는다. 한글 입력 상태로 치는 실수를 바로 알려 준다.
+		kept := profileRunes(msg.Runes)
+		if len(kept) != len(msg.Runes) {
+			m.inputMsg = "프로필 이름에는 영어, 숫자, - _ . 만 쓸 수 있습니다. 한/영 키를 확인하세요."
+		}
+		m.input += string(kept)
+		return m, nil
+	}
+	m.input += string(msg.Runes)
 	return m, nil
 }
 
@@ -439,7 +454,7 @@ func (m model) choose(k kind) (tea.Model, tea.Cmd) {
 		return m, powerCmd(m.state.Profile, m.server.ID, true)
 	case kStop, kRestart:
 		m.stage, m.confirm = stConfirm, k
-	case kSay, kOp, kCommand:
+	case kSay, kOp, kDeop, kCommand:
 		m.stage, m.inputFor, m.input, m.inputMsg = stInput, k, "", ""
 	case kStatus, kWho, kLogs, kBootLog:
 		return m.runRemote(k, remotes[k])

@@ -18,6 +18,7 @@ const (
 	kWho
 	kSay
 	kOp
+	kDeop
 	kCommand
 	kLogs
 	kAdvanced
@@ -46,6 +47,7 @@ func mainMenu(state string) []item {
 			{"접속 중인 사람 보기", "지금 서버에 들어와 있는 사람 목록을 봅니다.", kWho},
 			{"공지 보내기", "게임 채팅창에 서버 이름으로 글을 띄웁니다.", kSay},
 			{"관리자 권한 주기", "닉네임을 입력하면 그 사람이 게임 안에서 명령어를 쓸 수 있게 됩니다.", kOp},
+			{"관리자 권한 빼기", "닉네임을 입력하면 그 사람의 관리자 권한을 거둡니다. 접속 중이어도 바로 적용됩니다.", kDeop},
 			{"서버 명령 실행", "모드가 추가한 명령을 포함해 서버의 모든 명령을 쓸 수 있습니다. 예: whitelist add 닉네임", kCommand},
 			{"서버 기록 보기", "서버가 남긴 최근 기록입니다. 접속이 안 되거나 오류가 날 때 봅니다.", kLogs},
 			{"서버 설정 바꾸기", "버전, 모드, 메모리 같은 설정 파일을 웹 브라우저에서 엽니다. 바꾼 뒤에는 서버 재시작이 필요합니다.", kConfig},
@@ -118,6 +120,7 @@ type prompt struct {
 var prompts = map[kind]prompt{
 	kSay:     {"게임 채팅창에 띄울 글을 입력하세요.", "예: 10분 뒤에 서버를 재시작합니다"},
 	kOp:      {"관리자 권한을 줄 사람의 마인크래프트 닉네임을 입력하세요.", "게임에 보이는 닉네임을 그대로 입력합니다"},
+	kDeop:    {"관리자 권한을 뺄 사람의 마인크래프트 닉네임을 입력하세요.", "게임에 보이는 닉네임을 그대로 입력합니다"},
 	kCommand: {"실행할 서버 명령을 입력하세요. 모드 명령도 됩니다. 맨 앞의 / 는 빼도 됩니다.", "예: whitelist add 닉네임 · gamerule keepInventory true · spark tps"},
 }
 
@@ -162,9 +165,12 @@ func inputRemote(k kind, text string) (r remote, msg string, ok bool) {
 	switch k {
 	case kSay:
 		return remote{"공지 보내기", "공지를 보내는 중입니다...", rcon("say " + text), time.Minute}, "", true
-	case kOp:
+	case kOp, kDeop:
 		if hasSpace.MatchString(text) {
 			return remote{}, "닉네임에는 빈칸을 넣을 수 없습니다. 한 사람씩 입력하세요.", false
+		}
+		if k == kDeop {
+			return remote{"관리자 권한 빼기", "권한을 빼는 중입니다...", rcon("deop " + text), time.Minute}, "", true
 		}
 		return remote{"관리자 권한 주기", "권한을 주는 중입니다...", rcon("op " + text), time.Minute}, "", true
 	case kCommand:
