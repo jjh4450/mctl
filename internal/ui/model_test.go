@@ -331,3 +331,20 @@ func TestLoginNeededMidSessionLogsIn(t *testing.T) {
 		t.Error("an expired login session hands off to aws login")
 	}
 }
+
+func TestStopAndRestartAnnounceFirst(t *testing.T) {
+	for _, k := range []kind{kStop, kRestart} {
+		cmd := announce(k)
+		if !strings.HasPrefix(cmd, "docker exec mc rcon-cli 'say "+notices[k]+"'") || !strings.HasSuffix(cmd, "&& sleep 10") {
+			t.Errorf("announce(%d) = %q", k, cmd)
+		}
+		if !strings.Contains(notices[k], "10초") || !strings.Contains(confirms[k], "10초") {
+			t.Errorf("kind %d: notice and confirm must name the %s delay", k, noticeDelay)
+		}
+	}
+	// 공지가 실패해도 재시작은 해야 하므로 && 로 잇지 않는다.
+	restart := remotes[kRestart].command
+	if !strings.HasPrefix(restart, announce(kRestart)+"\nsystemctl restart mc.service") {
+		t.Errorf("restart command = %q", restart)
+	}
+}

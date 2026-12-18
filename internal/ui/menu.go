@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -51,8 +52,8 @@ func mainMenu(state string) []item {
 			{"서버 명령 실행", "모드가 추가한 명령을 포함해 서버의 모든 명령을 쓸 수 있습니다. 예: whitelist add 닉네임", kCommand},
 			{"서버 기록 보기", "서버가 남긴 최근 기록입니다. 접속이 안 되거나 오류가 날 때 봅니다.", kLogs},
 			{"서버 설정 바꾸기", "버전, 모드, 메모리 같은 설정 파일을 웹 브라우저에서 엽니다. 바꾼 뒤에는 서버 재시작이 필요합니다.", kConfig},
-			{"서버 재시작", "모드나 설정을 바꾼 뒤에 누릅니다. 접속 중인 사람은 잠시 끊깁니다.", kRestart},
-			{"서버 끄기", "월드를 저장하고 끕니다. 꺼 둔 동안에는 요금이 거의 나오지 않습니다.", kStop},
+			{"서버 재시작", "모드나 설정을 바꾼 뒤에 누릅니다. 게임 채팅창에 먼저 공지하고, 접속 중인 사람은 잠시 끊깁니다.", kRestart},
+			{"서버 끄기", "게임 채팅창에 먼저 공지하고, 월드를 저장한 뒤 끕니다. 꺼 둔 동안에는 요금이 거의 나오지 않습니다.", kStop},
 			{"고급 메뉴", "서버 콘솔, 서버 컴퓨터 접속, 설치 기록.", kAdvanced},
 			{"새로고침", "서버 상태를 다시 불러옵니다.", kRefresh},
 		}
@@ -126,8 +127,26 @@ var prompts = map[kind]prompt{
 
 // confirms holds the question shown before an action that interrupts players.
 var confirms = map[kind]string{
-	kStop:    "서버를 끌까요? 접속 중인 사람은 모두 끊깁니다. 월드는 저장됩니다.",
-	kRestart: "서버를 재시작할까요? 접속 중인 사람은 몇 분 동안 끊깁니다.",
+	kStop:    "서버를 끌까요? 접속 중인 사람은 모두 끊깁니다. 월드는 저장됩니다.\n게임 채팅창에 공지를 띄우고 10초 뒤에 끕니다.",
+	kRestart: "서버를 재시작할까요? 접속 중인 사람은 몇 분 동안 끊깁니다.\n게임 채팅창에 공지를 띄우고 10초 뒤에 재시작합니다.",
+}
+
+// noticeDelay is how long players get to read the notice before the server goes down.
+// The confirm questions above name the same number.
+const noticeDelay = 10 * time.Second
+
+// notices is what the game chat shows before the server goes down.
+var notices = map[kind]string{
+	kStop:    "서버가 10초 뒤에 꺼집니다.",
+	kRestart: "서버가 10초 뒤에 재시작됩니다. 몇 분 뒤에 다시 접속해 주세요.",
+}
+
+// announce is the shell command that posts the notice for k in the game chat and then waits
+// noticeDelay. It prints nothing. When the notice cannot be sent the game server is not up,
+// so nobody is playing and it does not wait.
+func announce(k kind) string {
+	return fmt.Sprintf("docker exec mc rcon-cli %s >/dev/null 2>&1 && sleep %d",
+		aws.Quote("say "+notices[k]), int(noticeDelay.Seconds()))
 }
 
 // remote is a command run on the server whose output is shown in the TUI.
@@ -145,8 +164,8 @@ var remotes = map[kind]remote{
 	kWho:     {"접속 중인 사람", "접속 중인 사람을 확인하는 중입니다...", "docker exec mc rcon-cli list", time.Minute},
 	kLogs:    {"서버 기록 (최근 200줄)", "서버 기록을 가져오는 중입니다...", "docker logs --tail 200 mc 2>&1", time.Minute},
 	kBootLog: {"설치 기록 (최근 80줄)", "설치 기록을 가져오는 중입니다...", "tail -n 80 /var/log/cloud-init-output.log", time.Minute},
-	kRestart: {"서버 재시작", "서버를 재시작하는 중입니다. 월드 저장과 모드 다운로드로 몇 분 걸릴 수 있습니다...",
-		"systemctl restart mc.service && " + container, 10 * time.Minute},
+	kRestart: {"서버 재시작", "접속 중인 사람에게 공지한 뒤 서버를 재시작하는 중입니다. 월드 저장과 모드 다운로드로 몇 분 걸릴 수 있습니다...",
+		announce(kRestart) + "\nsystemctl restart mc.service && " + container, 10 * time.Minute},
 }
 
 // 닉네임 형식은 서버 종류와 인증 방식에 따라 달라서 글자를 제한하지 않는다.
