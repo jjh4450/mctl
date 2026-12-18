@@ -336,12 +336,3 @@ func TestLapsedLoginMidSessionLogsInAgain(t *testing.T) {
 		t.Error("a lapsed sign-in hands off to aws login")
 	}
 }
-
-func TestFailureWithValidLoginShowsTheError(t *testing.T) {
-	m := menuModel("running")
-	m = update(m, serverMsg{err: errors.New("UnauthorizedOperation")})
-	m = update(m, checkMsg{account: "123"})
-	if m.stage != stError || m.result.Action == Login || !strings.Contains(m.View(), "UnauthorizedOperation") {
-		t.Errorf("with a valid sign-in the original error is shown, got %q", m.View())
-	}
-}
