@@ -155,6 +155,9 @@ func powerCmd(profile, id string, on bool) tea.Cmd {
 		if on {
 			return powerMsg{aws.StartInstance(profile, id)}
 		}
+		// 끄기 전에 게임 안에 알린다. 공지는 Session Manager 플러그인이 있어야 하고 게임 서버가
+		// 떠 있어야 하지만 끄기는 그렇지 않으므로, 공지가 실패해도 그대로 끈다.
+		_, _ = aws.RunRemote(profile, id, announce(kStop), noticeDelay+30*time.Second)
 		return powerMsg{aws.StopInstance(profile, id)}
 	}
 }
@@ -435,7 +438,7 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 	case stConfirm:
 		switch m.confirm {
 		case kStop:
-			m.stage, m.busy = stBusy, "서버를 끄는 중입니다..."
+			m.stage, m.busy = stBusy, "접속 중인 사람에게 공지한 뒤 서버를 끄는 중입니다..."
 			return m, powerCmd(m.state.Profile, m.server.ID, false)
 		case kRestart:
 			return m.runRemote(kRestart, remotes[kRestart])
