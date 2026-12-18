@@ -325,14 +325,17 @@ func TestMenuStillMovesWithJK(t *testing.T) {
 	}
 }
 
-func TestLapsedLoginMidSessionLogsInAgain(t *testing.T) {
-	m := menuModel("running")
-	m = update(m, serverMsg{err: errors.New("An error occurred (AuthFailure) when calling the DescribeInstances operation")})
-	if m.stage != stChecking {
-		t.Fatal("a failed AWS call checks the sign-in again")
-	}
-	m = update(m, checkMsg{err: errors.New("expired")})
+func TestLookupFailureLogsInOnce(t *testing.T) {
+	m := model{state: State{Profile: "mc"}, stage: stChecking}
+	m = update(m, checkMsg{account: "123"})
+	m = update(m, serverMsg{err: errors.New("AuthFailure")})
 	if m.result.Action != Login {
-		t.Error("a lapsed sign-in hands off to aws login")
+		t.Fatal("EC2 refusing credentials that STS accepted hands off to aws login")
+	}
+	m.result = Result{}
+	m = update(m, checkMsg{account: "123"})
+	m = update(m, serverMsg{err: errors.New("AuthFailure")})
+	if m.stage != stError || m.result.Action == Login {
+		t.Error("a second failure shows the error instead of looping")
 	}
 }
