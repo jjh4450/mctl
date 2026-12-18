@@ -32,8 +32,21 @@ type Result struct {
 
 // State carries what the caller keeps between TUI runs.
 type State struct {
-	Profile    string
+	Profile string
+	// LoginTried is set when mctl hands off to aws login, and stays set until an AWS call
+	// works again, so a sign-in that does not help shows the error instead of looping.
 	LoginTried bool
+	// retry is the action that failed because the sign-in had lapsed. It runs once more
+	// after the user signs in again.
+	retry *retry
+}
+
+// retry is an action to run again after signing in.
+type retry struct {
+	power  bool // start or stop the instance, with on saying which
+	on     bool
+	kind   kind // otherwise a remote command
+	remote remote
 }
 
 type stage int
@@ -58,12 +71,16 @@ type serverMsg struct {
 	server aws.Server
 	err    error
 }
-type powerMsg struct{ err error }
+type powerMsg struct {
+	err error
+	on  bool
+}
 type remoteMsg struct {
-	kind  kind
-	title string
-	text  string
-	err   error
+	kind   kind
+	title  string
+	text   string
+	err    error
+	remote remote
 }
 type tickMsg struct{}
 
@@ -153,16 +170,16 @@ func findCmd(profile string) tea.Cmd {
 func powerCmd(profile, id string, on bool) tea.Cmd {
 	return func() tea.Msg {
 		if on {
-			return powerMsg{aws.StartInstance(profile, id)}
+			return powerMsg{aws.StartInstance(profile, id), true}
 		}
-		return powerMsg{aws.StopInstance(profile, id)}
+		return powerMsg{aws.StopInstance(profile, id), false}
 	}
 }
 
 func remoteCmd(profile, id string, k kind, r remote) tea.Cmd {
 	return func() tea.Msg {
 		text, err := aws.RunRemote(profile, id, r.command, r.timeout)
-		return remoteMsg{k, r.title, text, err}
+		return remoteMsg{k, r.title, text, err, r}
 	}
 }
 
@@ -178,14 +195,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case checkMsg:
 		if msg.err == nil {
-			m.state.LoginTried = false
+			// LoginTried stays set until the server lookup works too: STS can accept a
+			// profile whose credentials EC2 still refuses.
 			m.account = msg.account
 			return m, findCmd(m.state.Profile)
 		}
-		if !m.state.LoginTried {
-			m.state.LoginTried = true
-			m.result = Result{Action: Login, Profile: m.state.Profile}
-			return m, tea.Quit
+		if next, ok := m.relogin(nil); ok {
+			return next, tea.Quit
 		}
 		m.err, m.stage = msg.err, stError
 		return m, nil
@@ -196,6 +212,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
+			if aws.NeedsLogin(msg.err) {
+				if next, ok := m.relogin(nil); ok {
+					return next, tea.Quit
+				}
+			}
+			if errors.Is(msg.err, aws.ErrNotDeployed) {
+				m.state.LoginTried = false // AWS accepted the sign-in; there is just no server.
+			}
 			m.err, m.stage = msg.err, stError
 			return m, nil
 		}
@@ -204,6 +228,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if changed {
 			m.items, m.advanced, m.cursor = mainMenu(m.server.State), false, 0
 		}
+		if r := m.state.retry; r != nil {
+			m.state.retry = nil
+			if next, cmd, ok := m.resume(r); ok {
+				return next, cmd
+			}
+		}
+		m.state.LoginTried = false
 		if transitioning(m.server.State) {
 			return m, tickCmd()
 		}
@@ -217,13 +248,27 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case powerMsg:
 		if msg.err != nil {
+			if aws.NeedsLogin(msg.err) {
+				if next, ok := m.relogin(&retry{power: true, on: msg.on}); ok {
+					return next, tea.Quit
+				}
+			}
 			m.err, m.stage = msg.err, stError
 			return m, nil
 		}
+		m.state.LoginTried = false
 		m.stage = stChecking
 		return m, findCmd(m.state.Profile)
 
 	case remoteMsg:
+		if aws.NeedsLogin(msg.err) {
+			if next, ok := m.relogin(&retry{kind: msg.kind, remote: msg.remote}); ok {
+				return next, tea.Quit
+			}
+		}
+		if msg.err == nil {
+			m.state.LoginTried = false
+		}
 		m.stage = stOutput
 		m.outTitle, m.outErr = msg.title, msg.err
 		m.outSummary = ""
@@ -390,8 +435,41 @@ func (m model) back() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// relogin hands off to aws login, keeping r to run again once the user is signed in. It does
+// nothing and returns false when a login was already tried and AWS calls still fail.
+func (m model) relogin(r *retry) (model, bool) {
+	if m.state.LoginTried {
+		m.state.retry = nil
+		return m, false
+	}
+	m.state.LoginTried, m.state.retry = true, r
+	m.result = Result{Action: Login, Profile: m.state.Profile}
+	return m, true
+}
+
+// resume runs r again after a new sign-in. It returns false when r no longer fits the
+// server's power state, for example a remote command once the server is off.
+func (m model) resume(r *retry) (model, tea.Cmd, bool) {
+	if r.power {
+		if (r.on && m.server.State != "stopped") || (!r.on && m.server.State != "running") {
+			return m, nil, false
+		}
+		m.stage = stBusy
+		m.busy = "서버를 켜는 중입니다..."
+		if !r.on {
+			m.busy = "서버를 끄는 중입니다..."
+		}
+		return m, powerCmd(m.state.Profile, m.server.ID, r.on), true
+	}
+	if m.server.State != "running" {
+		return m, nil, false
+	}
+	m.stage, m.busy = stBusy, r.remote.busy
+	return m, remoteCmd(m.state.Profile, m.server.ID, r.kind, r.remote), true
+}
+
 func (m model) toProfiles() (tea.Model, tea.Cmd) {
-	m.state.Profile, m.state.LoginTried = "", false
+	m.state.Profile, m.state.LoginTried, m.state.retry = "", false, nil
 	m.cursor = 0
 	if len(m.profiles) == 0 {
 		m.stage = stProfileInput
@@ -486,7 +564,7 @@ func (m model) runRemote(k kind, r remote) (tea.Model, tea.Cmd) {
 }
 
 func (m model) selectProfile(name string) (tea.Model, tea.Cmd) {
-	m.state.Profile, m.state.LoginTried = name, false
+	m.state.Profile, m.state.LoginTried, m.state.retry = name, false, nil
 	m.stage, m.input = stChecking, ""
 	return m, checkCmd(name)
 }
@@ -623,7 +701,12 @@ func (m model) errorView() string {
 			"아직 배포하지 않았거나, 다른 계정으로 로그인했을 수 있습니다.\n" +
 			help("Enter 다시 확인  Esc 프로필 변경  q 종료")
 	}
-	return errStyle.Render(m.err.Error()) + "\n" +
+	hint := ""
+	if aws.NeedsLogin(m.err) {
+		hint = "\n다시 로그인했는데도 이 오류가 나면, 이 프로필에 예전 액세스 키가 남아 로그인 정보를 가리고 있을 수 있습니다.\n" +
+			"터미널에서 aws configure list --profile " + m.state.Profile + " 를 실행해 TYPE 이 login 인지 확인하세요.\n"
+	}
+	return errStyle.Render(m.err.Error()) + "\n" + hint +
 		help("Enter 또는 Esc 로 프로필 선택으로 돌아가기  q 종료")
 }
 

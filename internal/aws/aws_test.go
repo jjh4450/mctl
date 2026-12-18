@@ -116,3 +116,32 @@ func TestParseSessionOutput(t *testing.T) {
 		t.Error("missing marker must not count as finished")
 	}
 }
+
+func TestNeedsLogin(t *testing.T) {
+	expired := []string{
+		"aws: [ERROR]: An error occurred (AuthFailure) when calling the DescribeInstances operation: AWS was not able to validate the provided access credentials",
+		"An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: The security token included in the request is expired",
+		"An error occurred (ExpiredTokenException) when calling the StartSession operation: The security token included in the request is expired",
+		"An error occurred (RequestExpired) when calling the StartInstances operation: Request has expired.",
+		"Error when retrieving token from sso: Token has expired and refresh failed",
+		"Unable to locate credentials. You can configure credentials by running \"aws login\".",
+	}
+	for _, msg := range expired {
+		if !NeedsLogin(errors.New(msg)) {
+			t.Errorf("NeedsLogin(%q) = false, want true", msg)
+		}
+	}
+
+	others := []error{
+		nil,
+		ErrNotDeployed,
+		errors.New("An error occurred (UnauthorizedOperation) when calling the StopInstances operation: You are not authorized to perform this operation."),
+		errors.New("An error occurred (IncorrectInstanceState) when calling the StartInstances operation"),
+		errors.New("명령이 종료 코드 1 로 끝났습니다"),
+	}
+	for _, err := range others {
+		if NeedsLogin(err) {
+			t.Errorf("NeedsLogin(%v) = true, want false", err)
+		}
+	}
+}

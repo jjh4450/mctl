@@ -104,6 +104,41 @@ func CheckCredentials(profile string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// loginErrors are parts of aws CLI error messages that mean the profile's sign-in has lapsed
+// or its credentials are no longer accepted, so signing in again fixes it. Services word this
+// differently: EC2 answers AuthFailure or RequestExpired, STS ExpiredToken, SSM
+// ExpiredTokenException, and the CLI itself names the login command it wants.
+var loginErrors = []string{
+	"authfailure",
+	"expiredtoken", // ExpiredToken, ExpiredTokenException
+	"requestexpired",
+	"invalidclienttokenid",
+	"unrecognizedclientexception",
+	"security token included in the request is expired",
+	"provided token has expired",
+	"token has expired",
+	"session has expired",
+	"session associated with this profile has expired",
+	"unable to locate credentials",
+	"reauthenticate",
+	"aws login",
+	"aws sso login",
+}
+
+// NeedsLogin reports whether err means the profile has to sign in again.
+func NeedsLogin(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range loginErrors {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // LoginCmd signs in through the browser. Under WSL, or when MC_LOGIN_REMOTE is set, it uses
 // the paste-a-code flow because the browser cannot reach the CLI's local callback reliably.
 func LoginCmd(profile string) *exec.Cmd {
