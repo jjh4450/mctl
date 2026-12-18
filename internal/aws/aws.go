@@ -155,9 +155,26 @@ func FindServer(profile string) (Server, error) {
 		"--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,ip:PublicIpAddress,type:InstanceType,lifecycle:InstanceLifecycle,config:Tags[?Key=='ConfigUrl']|[0].Value}",
 		"--output", "json", "--region", Region(), "--profile", profile)
 	if err != nil {
-		return Server{}, err
+		return Server{}, explainAuthFailure(profile, err)
 	}
 	return parseServers(out)
+}
+
+// explainAuthFailure adds where the profile's credentials come from to an EC2 AuthFailure.
+// AuthFailure means EC2 could not validate the credentials, not that they expired (that is
+// RequestExpired). The AWS CLI sign-in troubleshooting guide names the usual cause: older
+// credentials in the profile take precedence over the aws login ones, and
+// `aws configure list` shows which are used.
+func explainAuthFailure(profile string, err error) error {
+	if !strings.Contains(err.Error(), "(AuthFailure)") {
+		return err
+	}
+	list, lerr := run("configure", "list", "--profile", profile)
+	if lerr != nil {
+		return err
+	}
+	return fmt.Errorf("%w\n\n이 프로필이 쓰는 자격 증명입니다. TYPE 이 login 이 아니면, LOCATION 에 나온 파일에서\n"+
+		"이 프로필의 예전 키를 지우고 다시 로그인하세요.\n\n%s", err, strings.TrimRight(list, "\n"))
 }
 
 func parseServers(out string) (Server, error) {
@@ -180,7 +197,10 @@ func StopInstance(profile, id string) error { return power(profile, id, "stop-in
 
 func power(profile, id, action string) error {
 	_, err := run("ec2", action, "--instance-ids", id, "--region", Region(), "--profile", profile)
-	return err
+	if err != nil {
+		return explainAuthFailure(profile, err)
+	}
+	return nil
 }
 
 // RunRemote runs a shell command as root on the instance and waits for it. The returned text
