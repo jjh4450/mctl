@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -148,11 +147,11 @@ func TestSummarize(t *testing.T) {
 
 func TestExpiredCredentialsAskForLoginOnce(t *testing.T) {
 	m := model{state: State{Profile: "mc"}, stage: stChecking}
-	m = update(m, checkMsg{err: errors.New("expired")})
+	m = update(m, checkMsg{err: aws.ErrLoginNeeded})
 	if m.result.Action != Login || !m.state.LoginTried {
 		t.Fatal("first failure must hand off to aws login")
 	}
-	m = update(m, checkMsg{err: errors.New("expired")})
+	m = update(m, checkMsg{err: aws.ErrLoginNeeded})
 	if m.stage != stError {
 		t.Error("a second failure shows the error instead of looping")
 	}
@@ -325,14 +324,10 @@ func TestMenuStillMovesWithJK(t *testing.T) {
 	}
 }
 
-func TestLapsedLoginMidSessionLogsInAgain(t *testing.T) {
+func TestLoginNeededMidSessionLogsIn(t *testing.T) {
 	m := menuModel("running")
-	m = update(m, serverMsg{err: errors.New("An error occurred (AuthFailure) when calling the DescribeInstances operation")})
-	if m.stage != stChecking {
-		t.Fatal("a failed AWS call checks the sign-in again")
-	}
-	m = update(m, checkMsg{err: errors.New("expired")})
+	m = update(m, serverMsg{err: aws.ErrLoginNeeded})
 	if m.result.Action != Login {
-		t.Error("a lapsed sign-in hands off to aws login")
+		t.Error("an expired login session hands off to aws login")
 	}
 }

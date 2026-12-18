@@ -1,27 +1,24 @@
 package aws
 
 import (
-	"errors"
 	"os/exec"
 	"testing"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/google/shlex"
 )
 
-func TestParseServers(t *testing.T) {
-	s, err := parseServers(`[{"id":"i-1","state":"running","ip":"1.2.3.4","type":"m7i-flex.large","lifecycle":"spot"}]`)
-	if err != nil || s.ID != "i-1" || s.Address() != "1.2.3.4:25565" || s.Lifecycle != "spot" {
-		t.Errorf("got %+v, %v", s, err)
-	}
-
-	// 꺼진 인스턴스는 공인 IP 가 null 로 올 수 있다.
-	s, err = parseServers(`[{"id":"i-1","state":"stopped","ip":null,"type":"m7i-flex.large","lifecycle":null}]`)
-	if err != nil || s.Address() != "" {
-		t.Errorf("got %+v, %v", s, err)
-	}
-
-	if _, err := parseServers(`[]`); !errors.Is(err, ErrNotDeployed) {
-		t.Errorf("an empty list means not deployed, got %v", err)
+func TestToServer(t *testing.T) {
+	s := toServer(types.Instance{
+		InstanceId:        awssdk.String("i-1"),
+		State:             &types.InstanceState{Name: types.InstanceStateNameRunning},
+		PublicIpAddress:   awssdk.String("1.2.3.4"),
+		InstanceLifecycle: types.InstanceLifecycleTypeSpot,
+		Tags:              []types.Tag{{Key: awssdk.String("ConfigUrl"), Value: awssdk.String("https://github.com/a/b")}},
+	})
+	if s.ID != "i-1" || s.State != "running" || s.Address() != "1.2.3.4:25565" || s.Lifecycle != "spot" || s.ConfigURL != "https://github.com/a/b" {
+		t.Errorf("got %+v", s)
 	}
 }
 
@@ -47,17 +44,6 @@ func TestEnvOverrides(t *testing.T) {
 	t.Setenv("MC_LOGIN_REGION", "ap-southeast-2")
 	if LoginRegion() != "ap-southeast-2" {
 		t.Errorf("login=%q", LoginRegion())
-	}
-}
-
-func TestParseServersReadsConfigTag(t *testing.T) {
-	s, err := parseServers(`[{"id":"i-1","state":"running","ip":"1.2.3.4","type":"t3.large","lifecycle":"spot","config":"https://github.com/a/b/edit/main/server.yml"}]`)
-	if err != nil || s.ConfigURL != "https://github.com/a/b/edit/main/server.yml" {
-		t.Fatalf("server = %+v, err = %v", s, err)
-	}
-	s, err = parseServers(`[{"id":"i-1","state":"running","config":null}]`)
-	if err != nil || s.ConfigURL != "" {
-		t.Fatalf("missing tag: %+v, %v", s, err)
 	}
 }
 

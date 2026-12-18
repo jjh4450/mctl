@@ -1,4 +1,6 @@
-// Package aws wraps the aws CLI so the TUI reuses the user's own profiles and credentials.
+// Package aws talks to AWS for the TUI with the user's own profiles and credentials. EC2 and
+// STS calls go through the AWS SDK for Go v2 (sdk.go); signing in and Session Manager
+// sessions use the aws CLI, which the SDK cannot replace.
 // It finds the server by its Name tag, so it needs neither Terraform nor its state.
 package aws
 
@@ -42,14 +44,14 @@ func envOr(key, fallback string) string {
 }
 
 type Server struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	IP        string `json:"ip"`
-	Type      string `json:"type"`
-	Lifecycle string `json:"lifecycle"` // "spot" for Spot instances, empty for on-demand
+	ID        string
+	State     string
+	IP        string
+	Type      string
+	Lifecycle string // "spot" for Spot instances, empty for on-demand
 	// ConfigURL is the instance's ConfigUrl tag: the web page where the server's settings
 	// file is edited. Empty when the tag is not set.
-	ConfigURL string `json:"config"`
+	ConfigURL string
 }
 
 // Address is what players type into Minecraft. It is empty while the instance has no public IP.
@@ -93,17 +95,6 @@ func Profiles() []string {
 	return profiles
 }
 
-// CheckCredentials returns the account ID the profile is signed in to. It fails when the
-// profile has no valid temporary credentials.
-func CheckCredentials(profile string) (string, error) {
-	out, err := run("sts", "get-caller-identity", "--profile", profile, "--region", Region(),
-		"--query", "Account", "--output", "text")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
 // LoginCmd signs in through the browser. Under WSL, or when MC_LOGIN_REMOTE is set, it uses
 // the paste-a-code flow because the browser cannot reach the CLI's local callback reliably.
 func LoginCmd(profile string) *exec.Cmd {
@@ -145,42 +136,6 @@ func OpenBrowser(url string) error {
 		return errors.New("invalid config link")
 	}
 	return cmd.Start()
-}
-
-// FindServer looks the instance up by its Name tag. Terminated instances are left out.
-func FindServer(profile string) (Server, error) {
-	out, err := run("ec2", "describe-instances",
-		"--filters", "Name=tag:Name,Values="+ServerName(),
-		"Name=instance-state-name,Values=pending,running,stopping,stopped",
-		"--query", "Reservations[].Instances[].{id:InstanceId,state:State.Name,ip:PublicIpAddress,type:InstanceType,lifecycle:InstanceLifecycle,config:Tags[?Key=='ConfigUrl']|[0].Value}",
-		"--output", "json", "--region", Region(), "--profile", profile)
-	if err != nil {
-		return Server{}, err
-	}
-	return parseServers(out)
-}
-
-func parseServers(out string) (Server, error) {
-	var list []Server
-	if err := json.Unmarshal([]byte(out), &list); err != nil {
-		return Server{}, err
-	}
-	if len(list) == 0 {
-		return Server{}, ErrNotDeployed
-	}
-	return list[0], nil
-}
-
-// StartInstance powers the instance on. It returns once AWS accepts the request,
-// not when the instance has reached the running state.
-func StartInstance(profile, id string) error { return power(profile, id, "start-instances") }
-
-// StopInstance powers the instance off. The OS shuts down cleanly, which saves the world.
-func StopInstance(profile, id string) error { return power(profile, id, "stop-instances") }
-
-func power(profile, id, action string) error {
-	_, err := run("ec2", action, "--instance-ids", id, "--region", Region(), "--profile", profile)
-	return err
 }
 
 // RunRemote runs a shell command as root on the instance and waits for it. The returned text
@@ -298,18 +253,4 @@ func ConsoleCmd(profile, id string) *exec.Cmd {
 // Quote wraps s in single quotes for a POSIX shell.
 func Quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func run(args ...string) (string, error) {
-	out, err := exec.Command("aws", args...).Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
-				return "", errors.New(msg)
-			}
-		}
-		return "", err
-	}
-	return string(out), nil
 }
