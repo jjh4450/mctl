@@ -27,7 +27,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Release runs on a tag ref, which can only restore caches saved on main.
+  # Building the same targets here leaves that cache for the release.
+  warm-cache:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean
+
   tag:
+    needs: warm-cache
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
