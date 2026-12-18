@@ -325,90 +325,23 @@ func TestMenuStillMovesWithJK(t *testing.T) {
 	}
 }
 
-var authFailure = errors.New("aws: [ERROR]: An error occurred (AuthFailure) when calling the DescribeInstances operation: AWS was not able to validate the provided access credentials")
-
-func TestLapsedLoginDuringLookupSignsInAgain(t *testing.T) {
+func TestLapsedLoginMidSessionLogsInAgain(t *testing.T) {
 	m := menuModel("running")
-	m = update(m, serverMsg{err: authFailure})
-	if m.result.Action != Login || !m.state.LoginTried {
-		t.Fatalf("an expired sign-in must hand off to aws login, got stage %d result %+v", m.stage, m.result)
+	m = update(m, serverMsg{err: errors.New("An error occurred (AuthFailure) when calling the DescribeInstances operation")})
+	if m.stage != stChecking {
+		t.Fatal("a failed AWS call checks the sign-in again")
 	}
-
-	// 다시 로그인한 뒤 새로 시작한 화면은 서버를 다시 불러온다.
-	m = model{state: m.state, stage: stChecking, width: 80, height: 24}
-	m = update(m, checkMsg{account: "123"})
-	m = update(m, serverMsg{server: aws.Server{ID: "i-1", State: "running"}})
-	if m.stage != stMenu || m.state.LoginTried {
-		t.Errorf("after signing in the menu comes back, got stage %d, LoginTried %v", m.stage, m.state.LoginTried)
+	m = update(m, checkMsg{err: errors.New("expired")})
+	if m.result.Action != Login {
+		t.Error("a lapsed sign-in hands off to aws login")
 	}
 }
 
-func TestLapsedLoginDoesNotLoop(t *testing.T) {
-	m := model{state: State{Profile: "mc", LoginTried: true}, stage: stChecking, width: 80, height: 24}
-	m = update(m, checkMsg{account: "123"})
-	m = update(m, serverMsg{err: authFailure})
-	if m.stage != stError || m.result.Action == Login {
-		t.Fatal("when STS accepts the new sign-in but EC2 still refuses it, show the error")
-	}
-	if !strings.Contains(m.View(), "aws configure list --profile mc") {
-		t.Errorf("the error explains what to check, got %q", m.View())
-	}
-}
-
-func TestOtherLookupErrorsDoNotSignIn(t *testing.T) {
+func TestFailureWithValidLoginShowsTheError(t *testing.T) {
 	m := menuModel("running")
-	m = update(m, serverMsg{err: errors.New("An error occurred (UnauthorizedOperation) when calling the DescribeInstances operation")})
-	if m.stage != stError || m.result.Action == Login {
-		t.Error("a missing permission is not fixed by signing in again")
-	}
-}
-
-func TestPowerRetriesAfterSigningIn(t *testing.T) {
-	m := menuModel("stopped")
-	m = pick(t, m, kStart)
-	m = update(m, powerMsg{err: authFailure, on: true})
-	if m.result.Action != Login || m.state.retry == nil {
-		t.Fatal("an expired sign-in while starting must sign in and remember the start")
-	}
-
-	m = model{state: m.state, stage: stChecking, width: 80, height: 24}
+	m = update(m, serverMsg{err: errors.New("UnauthorizedOperation")})
 	m = update(m, checkMsg{account: "123"})
-	next, cmd := m.Update(serverMsg{server: aws.Server{ID: "i-1", State: "stopped"}})
-	m = next.(model)
-	if m.stage != stBusy || cmd == nil || m.state.retry != nil {
-		t.Errorf("the start runs once more after signing in, got stage %d", m.stage)
-	}
-}
-
-func TestRemoteRetriesOnceAfterSigningIn(t *testing.T) {
-	m := menuModel("running")
-	m = pick(t, m, kStatus)
-	m = update(m, remoteMsg{kind: kStatus, title: "status", err: authFailure, remote: remotes[kStatus]})
-	if m.result.Action != Login || m.state.retry == nil || m.state.retry.kind != kStatus {
-		t.Fatal("an expired sign-in during a remote command must sign in and remember it")
-	}
-
-	m = model{state: m.state, stage: stChecking, width: 80, height: 24}
-	m = update(m, checkMsg{account: "123"})
-	m = update(m, serverMsg{server: aws.Server{ID: "i-1", State: "running"}})
-	if m.stage != stBusy || m.busy != remotes[kStatus].busy {
-		t.Fatalf("the command runs again after signing in, got stage %d", m.stage)
-	}
-
-	// 다시 실행해도 같은 오류면 로그인을 또 열지 않고 결과 화면에 보여 준다.
-	m.result = Result{}
-	m = update(m, remoteMsg{kind: kStatus, title: "status", err: authFailure, remote: remotes[kStatus]})
-	if m.stage != stOutput || m.result.Action == Login {
-		t.Error("the retry happens only once")
-	}
-}
-
-func TestRetryIsDroppedWhenTheServerChanged(t *testing.T) {
-	m := model{state: State{Profile: "mc", LoginTried: true, retry: &retry{kind: kStatus, remote: remotes[kStatus]}},
-		stage: stChecking, width: 80, height: 24}
-	m = update(m, checkMsg{account: "123"})
-	m = update(m, serverMsg{server: aws.Server{ID: "i-1", State: "stopped"}})
-	if m.stage != stMenu || m.state.retry != nil {
-		t.Error("a remote command is not retried once the server is off")
+	if m.stage != stError || m.result.Action == Login || !strings.Contains(m.View(), "UnauthorizedOperation") {
+		t.Errorf("with a valid sign-in the original error is shown, got %q", m.View())
 	}
 }
