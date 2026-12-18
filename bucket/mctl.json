@@ -1,12 +1,12 @@
 {
-    "version": "0.3.1",
+    "version": "0.4.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/jjh4450/mctl/releases/download/v0.3.1/mctl_v0.3.1_windows_amd64.zip",
+            "url": "https://github.com/jjh4450/mctl/releases/download/v0.4.0/mctl_v0.4.0_windows_amd64.zip",
             "bin": [
-                "mctl_v0.3.1_windows_amd64/mctl.exe"
+                "mctl_v0.4.0_windows_amd64/mctl.exe"
             ],
-            "hash": "9aad52be148a54eef31e48ad60cf4c4370328fe57b4822eda6b0e17edb6a47ed"
+            "hash": "404b4fa022af893741df136b56afaacda021b98def330156fac08cb77f2803f8"
         }
     },
     "homepage": "https://github.com/jjh4450/mctl"
