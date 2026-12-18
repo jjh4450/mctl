@@ -7,12 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/jjh4450/mctl/internal/aws"
 	"github.com/jjh4450/mctl/internal/install"
 	"github.com/jjh4450/mctl/internal/ui"
+	"github.com/jjh4450/mctl/internal/update"
 )
 
 // version is set at release time with -ldflags "-X main.version=...". Local builds show "dev".
@@ -27,6 +29,12 @@ func main() {
 		}
 	}
 	ui.Version = version
+
+	if version != "dev" {
+		if latest := update.Latest(); latest != "" && latest != version {
+			selfUpdate(latest)
+		}
+	}
 
 	// aws CLI 는 모든 기능에 필요하다. Session Manager 플러그인은 서버 켜기와 끄기 말고는 다 필요하지만,
 	// 없어도 켜고 끌 수는 있으므로 실행은 하고, 필요한 메뉴를 고를 때 알려 준다.
@@ -85,6 +93,36 @@ func main() {
 			}
 		}
 	}
+}
+
+// selfUpdate offers the newer release and runs the README's update command for how mctl was
+// installed. It exits once the update has run, so the new version is what starts next time.
+func selfUpdate(latest string) {
+	fmt.Printf("새 버전 %s 이 있습니다 (지금 %s). 업데이트할까요? [Y/n] ", latest, version)
+	var ans string
+	fmt.Scanln(&ans)
+	if a := strings.ToLower(strings.TrimSpace(ans)); a != "" && a != "y" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	cmd := update.Command(runtime.GOOS, exe)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if runtime.GOOS == "windows" {
+		if cmd.Start() == nil {
+			fmt.Println("mctl 을 닫고 업데이트합니다. 끝나면 mctl 을 다시 실행하세요.")
+			os.Exit(0)
+		}
+	} else if err := cmd.Run(); err == nil {
+		fmt.Println("\n업데이트했습니다. mctl 을 다시 실행하세요.")
+		os.Exit(0)
+	}
+	fmt.Fprintln(os.Stderr, "업데이트하지 못했습니다. 지금 버전으로 계속합니다.")
 }
 
 // havePlugin reports whether the Session Manager plugin is installed, explaining how to get it
