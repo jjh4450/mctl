@@ -103,9 +103,7 @@ type model struct {
 
 	width, height int
 	err           error
-	// failed is an AWS error held while the sign-in is checked again. See recheck.
-	failed error
-	result Result
+	result        Result
 }
 
 func newModel(state State) model {
@@ -182,21 +180,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.state.LoginTried = false
 			m.account = msg.account
-			if m.failed != nil {
-				// 로그인은 살아 있으니 원래 오류를 보여 준다.
-				m.err, m.stage, m.failed = m.failed, stError, nil
-				return m, nil
-			}
 			return m, findCmd(m.state.Profile)
 		}
-		m.failed = nil
-		if !m.state.LoginTried {
-			m.state.LoginTried = true
-			m.result = Result{Action: Login, Profile: m.state.Profile}
-			return m, tea.Quit
-		}
-		m.err, m.stage = msg.err, stError
-		return m, nil
+		return m.fail(msg.err)
 
 	case serverMsg:
 		// 자동 새로고침 결과가 다른 화면을 덮어쓰지 않게 한다.
@@ -204,11 +190,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			if !errors.Is(msg.err, aws.ErrNotDeployed) {
-				return m.recheck(msg.err)
-			}
-			m.err, m.stage = msg.err, stError
-			return m, nil
+			return m.fail(msg.err)
 		}
 		changed := m.stage != stMenu || msg.server.State != m.server.State
 		m.server, m.stage = msg.server, stMenu
@@ -228,7 +210,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case powerMsg:
 		if msg.err != nil {
-			return m.recheck(msg.err)
+			return m.fail(msg.err)
 		}
 		m.stage = stChecking
 		return m, findCmd(m.state.Profile)
@@ -400,11 +382,15 @@ func (m model) back() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// recheck runs after an AWS call fails. It checks the sign-in again: if it has lapsed, the
-// check fails and aws login runs as at startup; otherwise err is shown.
-func (m model) recheck(err error) (tea.Model, tea.Cmd) {
-	m.failed, m.stage = err, stChecking
-	return m, checkCmd(m.state.Profile)
+// fail shows err, or hands off to aws login once when the profile needs signing in.
+func (m model) fail(err error) (tea.Model, tea.Cmd) {
+	if errors.Is(err, aws.ErrLoginNeeded) && !m.state.LoginTried {
+		m.state.LoginTried = true
+		m.result = Result{Action: Login, Profile: m.state.Profile}
+		return m, tea.Quit
+	}
+	m.err, m.stage = err, stError
+	return m, nil
 }
 
 func (m model) toProfiles() (tea.Model, tea.Cmd) {
