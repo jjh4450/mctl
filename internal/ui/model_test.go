@@ -324,3 +324,15 @@ func TestMenuStillMovesWithJK(t *testing.T) {
 		t.Fatalf("stage = %v, cursor = %d", m.stage, m.cursor)
 	}
 }
+
+func TestLapsedLoginMidSessionLogsInAgain(t *testing.T) {
+	m := menuModel("running")
+	m = update(m, serverMsg{err: errors.New("An error occurred (AuthFailure) when calling the DescribeInstances operation")})
+	if m.stage != stChecking {
+		t.Fatal("a failed AWS call checks the sign-in again")
+	}
+	m = update(m, checkMsg{err: errors.New("expired")})
+	if m.result.Action != Login {
+		t.Error("a lapsed sign-in hands off to aws login")
+	}
+}
