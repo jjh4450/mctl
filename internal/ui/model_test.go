@@ -151,7 +151,9 @@ func TestExpiredCredentialsAskForLoginOnce(t *testing.T) {
 	if m.result.Action != Login || !m.state.LoginTried {
 		t.Fatal("first failure must hand off to aws login")
 	}
-	m = update(m, checkMsg{err: aws.ErrLoginNeeded})
+	// After signing in, STS can pass while EC2 still refuses: show it, don't loop.
+	m = update(m, checkMsg{account: "123"})
+	m = update(m, serverMsg{err: aws.ErrLoginNeeded})
 	if m.stage != stError {
 		t.Error("a second failure shows the error instead of looping")
 	}

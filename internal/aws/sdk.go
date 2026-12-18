@@ -124,8 +124,13 @@ func withEC2(profile string, call func(context.Context, *ec2.Client) error) erro
 // Other errors are returned as they are.
 func apiError(err error) error {
 	var ae smithy.APIError
-	if errors.As(err, &ae) {
-		return fmt.Errorf("%s: %s", ae.ErrorCode(), ae.ErrorMessage())
+	if !errors.As(err, &ae) {
+		return err
 	}
-	return err
+	switch ae.ErrorCode() {
+	// EC2 error codes: credentials that couldn't be validated, or expired temporary ones.
+	case "AuthFailure", "RequestExpired":
+		return fmt.Errorf("%w: %s", ErrLoginNeeded, ae.ErrorMessage())
+	}
+	return fmt.Errorf("%s: %s", ae.ErrorCode(), ae.ErrorMessage())
 }

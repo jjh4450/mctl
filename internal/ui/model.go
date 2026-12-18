@@ -178,7 +178,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case checkMsg:
 		if msg.err == nil {
-			m.state.LoginTried = false
 			m.account = msg.account
 			return m, findCmd(m.state.Profile)
 		}
@@ -193,7 +192,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.fail(msg.err)
 		}
 		changed := m.stage != stMenu || msg.server.State != m.server.State
-		m.server, m.stage = msg.server, stMenu
+		m.server, m.stage, m.state.LoginTried = msg.server, stMenu, false
 		if changed {
 			m.items, m.advanced, m.cursor = mainMenu(m.server.State), false, 0
 		}

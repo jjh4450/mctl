@@ -1,11 +1,13 @@
 package aws
 
 import (
+	"errors"
 	"os/exec"
 	"testing"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	"github.com/google/shlex"
 )
 
@@ -100,5 +102,12 @@ func TestParseSessionOutput(t *testing.T) {
 	// 표식이 없으면 명령이 끝나지 않은 것이다.
 	if _, _, ok := parseSessionOutput("Starting session with SessionId: x\nhalf"); ok {
 		t.Error("missing marker must not count as finished")
+	}
+}
+
+func TestAuthFailureNeedsLogin(t *testing.T) {
+	err := apiError(&smithy.GenericAPIError{Code: "AuthFailure", Message: "not validated"})
+	if !errors.Is(err, ErrLoginNeeded) {
+		t.Errorf("got %v", err)
 	}
 }
