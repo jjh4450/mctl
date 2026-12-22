@@ -1,18 +1,18 @@
 // Package ui is the Bubble Tea front end. It never runs the interactive aws commands itself
 // (login, console, shell); it returns a Result so the caller can hand them the terminal.
-// Everything else runs as a command inside the TUI and shows its output there.
+// Everything else runs through core inside the TUI and shows its output there.
 package ui
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/jjh4450/mctl/internal/aws"
+	"github.com/jjh4450/mctl/internal/core"
+	"github.com/jjh4450/mctl/internal/label"
 )
 
 type Action int
@@ -27,7 +27,6 @@ const (
 type Result struct {
 	Action  Action
 	Profile string
-	Server  aws.Server
 }
 
 // State carries what the caller keeps between TUI runs.
@@ -55,15 +54,25 @@ type checkMsg struct {
 	err     error
 }
 type serverMsg struct {
-	server aws.Server
+	server core.Server
 	err    error
 }
-type powerMsg struct{ err error }
-type remoteMsg struct {
-	kind  kind
-	title string
-	text  string
-	err   error
+
+// stepMsg is a step of the running action. next delivers the message after it.
+type stepMsg struct {
+	step core.Step
+	next tea.Cmd
+}
+
+// doneMsg is the end of an action.
+type doneMsg struct {
+	req core.Request
+	res core.Result
+	err error
+}
+type configMsg struct {
+	url    string
+	opened bool
 }
 type tickMsg struct{}
 
@@ -78,23 +87,22 @@ var (
 )
 
 type model struct {
+	svc      *core.Service
 	state    State
 	stage    stage
 	profiles []string
 	account  string
-	server   aws.Server
+	server   core.Server
 	items    []item
 	advanced bool
 	cursor   int
 
 	input    string
-	inputFor kind
+	inputFor core.Action
 	inputMsg string
-	confirm  kind
+	confirm  core.Action
 	busy     string
 
-	// openURL opens a link in the browser. Tests replace it.
-	openURL    func(string) error
 	outTitle   string
 	outSummary string
 	outLines   []string
@@ -106,8 +114,8 @@ type model struct {
 	result        Result
 }
 
-func newModel(state State) model {
-	m := model{state: state, profiles: aws.Profiles(), width: 80, height: 24, openURL: aws.OpenBrowser}
+func newModel(svc *core.Service, state State) model {
+	m := model{svc: svc, state: state, profiles: core.Profiles(), width: 80, height: 24}
 	switch {
 	case state.Profile != "":
 		m.stage = stChecking
@@ -120,8 +128,8 @@ func newModel(state State) model {
 }
 
 // Run shows the TUI and returns what the user chose.
-func Run(state State) (Result, State, error) {
-	final, err := tea.NewProgram(newModel(state), tea.WithAltScreen()).Run()
+func Run(svc *core.Service, state State) (Result, State, error) {
+	final, err := tea.NewProgram(newModel(svc, state), tea.WithAltScreen()).Run()
 	if err != nil {
 		return Result{}, state, err
 	}
@@ -131,41 +139,38 @@ func Run(state State) (Result, State, error) {
 
 func (m model) Init() tea.Cmd {
 	if m.stage == stChecking {
-		return checkCmd(m.state.Profile)
+		return m.check()
 	}
 	return nil
 }
 
-func checkCmd(profile string) tea.Cmd {
+func (m model) check() tea.Cmd {
+	svc, profile := m.svc, m.state.Profile
 	return func() tea.Msg {
-		account, err := aws.CheckCredentials(profile)
+		account, err := svc.Account(profile)
 		return checkMsg{account, err}
 	}
 }
 
-func findCmd(profile string) tea.Cmd {
+func (m model) find() tea.Cmd {
+	svc, profile := m.svc, m.state.Profile
 	return func() tea.Msg {
-		server, err := aws.FindServer(profile)
+		server, err := svc.Find(profile)
 		return serverMsg{server, err}
 	}
 }
 
-func powerCmd(profile, id string, on bool) tea.Cmd {
+// do runs req in the background. Its steps arrive as stepMsgs, then a doneMsg.
+func (m model) do(req core.Request) tea.Cmd {
+	svc, profile := m.svc, m.state.Profile
 	return func() tea.Msg {
-		if on {
-			return powerMsg{aws.StartInstance(profile, id)}
-		}
-		// 끄기 전에 게임 안에 알린다. 공지는 Session Manager 플러그인이 있어야 하고 게임 서버가
-		// 떠 있어야 하지만 끄기는 그렇지 않으므로, 공지가 실패해도 그대로 끈다.
-		_, _ = aws.RunRemote(profile, id, announce(kStop), noticeDelay+30*time.Second)
-		return powerMsg{aws.StopInstance(profile, id)}
-	}
-}
-
-func remoteCmd(profile, id string, k kind, r remote) tea.Cmd {
-	return func() tea.Msg {
-		text, err := aws.RunRemote(profile, id, r.command, r.timeout)
-		return remoteMsg{k, r.title, text, err}
+		msgs := make(chan tea.Msg)
+		next := func() tea.Msg { return <-msgs }
+		go func() {
+			res, err := svc.Do(profile, req, func(s core.Step) { msgs <- stepMsg{s, next} })
+			msgs <- doneMsg{req, res, err}
+		}()
+		return next()
 	}
 }
 
@@ -183,7 +188,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.state.LoginTried = false
 			m.account = msg.account
-			return m, findCmd(m.state.Profile)
+			return m, m.find()
 		}
 		return m.fail(msg.err)
 
@@ -200,45 +205,71 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if changed {
 			m.items, m.advanced, m.cursor = mainMenu(m.server.State), false, 0
 		}
-		if transitioning(m.server.State) {
+		if core.Transitioning(m.server.State) {
 			return m, tickCmd()
 		}
 		return m, nil
 
 	case tickMsg:
-		if m.stage == stMenu && transitioning(m.server.State) {
-			return m, findCmd(m.state.Profile)
+		if m.stage == stMenu && core.Transitioning(m.server.State) {
+			return m, m.find()
 		}
 		return m, nil
 
-	case powerMsg:
-		if msg.err != nil {
-			return m.fail(msg.err)
+	case stepMsg:
+		if text := stepText(msg.step); text != "" {
+			m.busy = text
 		}
-		m.stage = stChecking
-		return m, findCmd(m.state.Profile)
+		return m, msg.next
 
-	case remoteMsg:
-		m.stage = stOutput
-		m.outTitle, m.outErr = msg.title, msg.err
-		m.outSummary = ""
-		if msg.err == nil {
-			m.outSummary = summarize(msg.kind, msg.text)
+	case doneMsg:
+		return m.finish(msg)
+
+	case configMsg:
+		guide := words.NoConfig
+		if msg.url != "" {
+			guide = words.Config(msg.url, msg.opened)
 		}
-		m.outLines = nil
-		if strings.TrimSpace(msg.text) != "" {
-			m.outLines = strings.Split(strings.ReplaceAll(msg.text, "\t", "    "), "\n")
-		}
-		m.outTop = m.maxTop() // 최신 줄이 보이도록 맨 아래에서 시작한다.
-		if msg.kind == kConfig {
-			m.outTop = 0 // 안내문은 처음부터 읽는다.
-		}
+		m = m.output(words.ConfigTitle, guide, nil)
+		m.outTop = 0 // 안내문은 처음부터 읽는다.
 		return m, nil
 
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	}
 	return m, nil
+}
+
+// finish shows how an action ended. Turning the instance on or off has nothing to show but
+// its new state, so the menu comes back.
+func (m model) finish(msg doneMsg) (tea.Model, tea.Cmd) {
+	var se *core.StateError
+	changed := errors.As(msg.err, &se)
+	power := msg.req.Action == core.Start || msg.req.Action == core.Stop
+	switch {
+	case errors.Is(msg.err, core.ErrLoginNeeded), errors.Is(msg.err, core.ErrNotDeployed):
+		return m.fail(msg.err)
+	case changed && se.Already(), power && msg.err == nil:
+		return m.toMenu()
+	case power && !changed:
+		return m.fail(msg.err)
+	}
+	m = m.output(words.Titles[msg.req.Action](msg.req), msg.res.Output, msg.err)
+	if msg.err == nil {
+		m.outSummary = words.Health[msg.res.Health]
+	}
+	return m, nil
+}
+
+// output shows text on the output screen, starting at its newest lines.
+func (m model) output(title, text string, err error) model {
+	m.stage = stOutput
+	m.outTitle, m.outErr, m.outSummary, m.outLines = title, err, "", nil
+	if strings.TrimSpace(text) != "" {
+		m.outLines = strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	}
+	m.outTop = m.maxTop()
+	return m
 }
 
 func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -299,7 +330,7 @@ func (m model) onTyping(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// 프로필 이름은 영어로만 받는다. 한글 입력 상태로 치는 실수를 바로 알려 준다.
 		kept := profileRunes(msg.Runes)
 		if len(kept) != len(msg.Runes) {
-			m.inputMsg = "프로필 이름에는 영어, 숫자, - _ . 만 쓸 수 있습니다. 한/영 키를 확인하세요."
+			m.inputMsg = words.ProfileRunes
 		}
 		m.input += string(kept)
 		return m, nil
@@ -308,12 +339,11 @@ func (m model) onTyping(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// profileRunes keeps only the characters allowed in a profile name: ASCII letters, digits, - _ .
+// profileRunes keeps only the characters allowed in a profile name.
 func profileRunes(in []rune) []rune {
 	out := make([]rune, 0, len(in))
 	for _, r := range in {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		if core.ProfileRune(r) {
 			out = append(out, r)
 		}
 	}
@@ -361,7 +391,7 @@ func (m model) listLen() int {
 func (m model) toMenu() (tea.Model, tea.Cmd) {
 	m.input, m.inputMsg, m.err = "", "", nil
 	m.stage = stChecking
-	return m, findCmd(m.state.Profile)
+	return m, m.find()
 }
 
 func (m model) back() (tea.Model, tea.Cmd) {
@@ -387,7 +417,7 @@ func (m model) back() (tea.Model, tea.Cmd) {
 
 // fail shows err, or hands off to aws login once when the profile needs signing in.
 func (m model) fail(err error) (tea.Model, tea.Cmd) {
-	if errors.Is(err, aws.ErrLoginNeeded) && !m.state.LoginTried {
+	if errors.Is(err, core.ErrLoginNeeded) && !m.state.LoginTried {
 		m.state.LoginTried = true
 		m.result = Result{Action: Login, Profile: m.state.Profile}
 		return m, tea.Quit
@@ -425,27 +455,21 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 		if len(m.items) == 0 {
 			return m, nil
 		}
-		return m.choose(m.items[m.cursor].kind)
+		return m.choose(m.items[m.cursor])
 
 	case stInput:
-		r, msg, ok := inputRemote(m.inputFor, m.input)
-		if !ok {
-			m.inputMsg = msg
+		req, err := core.Request{Action: m.inputFor, Text: m.input}.Normalize()
+		if err != nil {
+			m.inputMsg = inputProblem(err)
 			return m, nil
 		}
-		return m.runRemote(m.inputFor, r)
+		return m.run(req)
 
 	case stConfirm:
-		switch m.confirm {
-		case kStop:
-			m.stage, m.busy = stBusy, "접속 중인 사람에게 공지한 뒤 서버를 끄는 중입니다..."
-			return m, powerCmd(m.state.Profile, m.server.ID, false)
-		case kRestart:
-			return m.runRemote(kRestart, remotes[kRestart])
-		}
+		return m.run(core.Request{Action: m.confirm})
 
 	case stError:
-		if errors.Is(m.err, aws.ErrNotDeployed) {
+		if errors.Is(m.err, core.ErrNotDeployed) {
 			return m.toMenu()
 		}
 		return m.toProfiles()
@@ -453,48 +477,54 @@ func (m model) enter() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) choose(k kind) (tea.Model, tea.Cmd) {
-	switch k {
-	case kStart:
-		m.stage, m.busy = stBusy, "서버를 켜는 중입니다..."
-		return m, powerCmd(m.state.Profile, m.server.ID, true)
-	case kStop, kRestart:
-		m.stage, m.confirm = stConfirm, k
-	case kSay, kOp, kDeop, kCommand:
-		m.stage, m.inputFor, m.input, m.inputMsg = stInput, k, "", ""
-	case kStatus, kWho, kLogs, kBootLog:
-		return m.runRemote(k, remotes[k])
-	case kAdvanced:
-		m.items, m.advanced, m.cursor = advancedMenu(), true, 0
-	case kBack:
+func (m model) choose(it item) (tea.Model, tea.Cmd) {
+	switch it.nav {
+	case navAdvanced:
+		m.items, m.advanced, m.cursor = advancedMenu(m.server.State), true, 0
+		return m, nil
+	case navBack:
 		m.items, m.advanced, m.cursor = mainMenu(m.server.State), false, 0
-	case kConsole:
-		m.result = Result{Action: Console, Profile: m.state.Profile, Server: m.server}
-		return m, tea.Quit
-	case kShell:
-		m.result = Result{Action: Shell, Profile: m.state.Profile, Server: m.server}
-		return m, tea.Quit
-	case kRefresh:
+		return m, nil
+	case navRefresh:
 		return m.toMenu()
-	case kConfig:
-		url, open := m.server.ConfigURL, m.openURL
+	}
+
+	a := it.action
+	if core.Disruptive(a) {
+		m.stage, m.confirm = stConfirm, a
+		return m, nil
+	}
+	if core.NeedsText(a) {
+		m.stage, m.inputFor, m.input, m.inputMsg = stInput, a, "", ""
+		return m, nil
+	}
+	switch a {
+	case core.Console, core.Shell:
+		m.result = Result{Action: Console, Profile: m.state.Profile}
+		if a == core.Shell {
+			m.result.Action = Shell
+		}
+		return m, tea.Quit
+	case core.Config:
+		svc, srv := m.svc, m.server
 		return m, func() tea.Msg {
-			opened := aws.ValidConfigURL(url) && open != nil && open(url) == nil
-			return remoteMsg{kind: kConfig, title: "서버 설정 바꾸기", text: configGuide(url, opened)}
+			url, opened := svc.OpenConfig(srv)
+			return configMsg{url, opened}
 		}
 	}
-	return m, nil
+	return m.run(core.Request{Action: a, Lines: core.DefaultLines(a)})
 }
 
-func (m model) runRemote(k kind, r remote) (tea.Model, tea.Cmd) {
-	m.stage, m.busy = stBusy, r.busy
-	return m, remoteCmd(m.state.Profile, m.server.ID, k, r)
+// run starts req, which must not need anything more from the user.
+func (m model) run(req core.Request) (tea.Model, tea.Cmd) {
+	m.stage, m.busy = stBusy, words.Busy[req.Action]
+	return m, m.do(req)
 }
 
 func (m model) selectProfile(name string) (tea.Model, tea.Cmd) {
 	m.state.Profile, m.state.LoginTried = name, false
 	m.stage, m.input = stChecking, ""
-	return m, checkCmd(name)
+	return m, m.check()
 }
 
 // Version is shown next to the title. main sets it from the release tag.
@@ -502,54 +532,54 @@ var Version = "dev"
 
 func (m model) View() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("마인크래프트 서버 관리") + dimStyle.Render("  mctl "+Version) + "\n\n")
+	b.WriteString(titleStyle.Render(words.Title) + dimStyle.Render("  mctl "+Version) + "\n\n")
 
 	switch m.stage {
 	case stProfile:
-		b.WriteString("어떤 AWS 프로필로 접속할까요? 서버를 만든 계정의 프로필을 고르세요.\n\n")
+		b.WriteString(words.ChooseProfile + "\n\n")
 		for i, p := range m.profiles {
 			b.WriteString(m.row(i, p))
 		}
-		b.WriteString(m.row(len(m.profiles), "직접 입력..."))
-		b.WriteString(help("↑↓ 이동  Enter 선택  q 종료"))
+		b.WriteString(m.row(len(m.profiles), words.OtherProfile))
+		b.WriteString(help(words.Help.Choose))
 
 	case stProfileInput:
-		b.WriteString("프로필 이름을 영어로 입력하세요. 없는 이름이면 로그인하면서 새로 만듭니다.\n\n")
+		b.WriteString(words.TypeProfile + "\n\n")
 		b.WriteString("> " + m.input + "█\n")
 		if m.inputMsg != "" {
 			b.WriteString(errStyle.Render(m.inputMsg) + "\n")
 		}
-		b.WriteString(help("Enter 확인  Esc 뒤로  Ctrl+C 종료"))
+		b.WriteString(help(words.Help.TypeProfile))
 
 	case stChecking:
-		b.WriteString("서버 정보를 불러오는 중입니다...\n")
+		b.WriteString(words.Loading + "\n")
 
 	case stMenu:
 		b.WriteString(m.serverBlock())
 		for i, it := range m.items {
-			b.WriteString(m.row(i, it.label))
+			b.WriteString(m.row(i, it.Label))
 		}
-		if desc := m.items[m.cursor].desc; desc != "" {
+		if desc := m.items[m.cursor].Desc; desc != "" {
 			b.WriteString("\n" + dimStyle.Render(desc) + "\n")
 		}
 		if m.advanced {
-			b.WriteString(help("↑↓ 이동  Enter 실행  Esc 뒤로  q 종료"))
+			b.WriteString(help(words.Help.Advanced))
 		} else {
-			b.WriteString(help("↑↓ 이동  Enter 실행  Esc 프로필 변경  q 종료"))
+			b.WriteString(help(words.Help.Menu))
 		}
 
 	case stInput:
-		p := prompts[m.inputFor]
-		b.WriteString(p.title + "\n" + dimStyle.Render(p.hint) + "\n\n")
+		p := words.Prompts[m.inputFor]
+		b.WriteString(p.Title + "\n" + dimStyle.Render(p.Hint) + "\n\n")
 		b.WriteString("> " + m.input + "█\n")
 		if m.inputMsg != "" {
 			b.WriteString("\n" + errStyle.Render(m.inputMsg) + "\n")
 		}
-		b.WriteString(help("Enter 확인  Esc 취소"))
+		b.WriteString(help(words.Help.Input))
 
 	case stConfirm:
-		b.WriteString(confirms[m.confirm] + "\n")
-		b.WriteString(help("Enter 진행  Esc 취소"))
+		b.WriteString(words.Confirm[m.confirm](noticeSecs()) + "\n")
+		b.WriteString(help(words.Help.Confirm))
 
 	case stBusy:
 		b.WriteString(m.busy + "\n")
@@ -566,28 +596,19 @@ func (m model) View() string {
 func (m model) serverBlock() string {
 	var state string
 	switch {
-	case m.server.State == "running":
-		state = onStyle.Render("● " + stateLabel(m.server.State))
-	case transitioning(m.server.State):
-		state = waitStyle.Render("◐ " + stateLabel(m.server.State))
+	case m.server.State == core.Running:
+		state = onStyle.Render("● " + label.State(m.server.State))
+	case core.Transitioning(m.server.State):
+		state = waitStyle.Render("◐ " + label.State(m.server.State))
 	default:
-		state = offStyle.Render("○ " + stateLabel(m.server.State))
-	}
-
-	address := m.server.Address()
-	if address == "" {
-		address = "(아직 없음)"
-	}
-	billing := "온디맨드"
-	if m.server.Lifecycle == "spot" {
-		billing = "Spot"
+		state = offStyle.Render("○ " + label.State(m.server.State))
 	}
 
 	var b strings.Builder
-	b.WriteString("상태       " + state + "\n")
-	b.WriteString("접속 주소  " + titleStyle.Render(address) + "\n")
-	b.WriteString(dimStyle.Render(fmt.Sprintf("%s · %s · 계정 %s · 프로필 %s",
-		m.server.Type, billing, m.account, m.state.Profile)) + "\n\n")
+	b.WriteString(words.Fields.State + state + "\n")
+	b.WriteString(words.Fields.Address + titleStyle.Render(label.Address(m.server)) + "\n")
+	b.WriteString(dimStyle.Render(words.Instance(
+		m.server.Type, label.Billing(m.server), m.account, m.state.Profile)) + "\n\n")
 	return b.String()
 }
 
@@ -595,7 +616,7 @@ func (m model) outputView() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(m.outTitle) + "\n")
 	if m.outErr != nil {
-		b.WriteString(errStyle.Render("실패했습니다: "+m.outErr.Error()) + "\n")
+		b.WriteString(errStyle.Render(words.Failed(errorText(m.outErr))) + "\n")
 	}
 	if m.outSummary != "" {
 		b.WriteString(m.outSummary + "\n")
@@ -604,9 +625,9 @@ func (m model) outputView() string {
 
 	if len(m.outLines) == 0 {
 		if m.outErr == nil {
-			b.WriteString(dimStyle.Render("완료했습니다.") + "\n")
+			b.WriteString(dimStyle.Render(words.Done) + "\n")
 		}
-		return b.String() + help("Enter 메뉴로 돌아가기  q 종료")
+		return b.String() + help(words.Help.Output)
 	}
 
 	clip := lipgloss.NewStyle().MaxWidth(max(20, m.width-1))
@@ -615,29 +636,27 @@ func (m model) outputView() string {
 		b.WriteString(clip.Render(line) + "\n")
 	}
 	if len(m.outLines) > m.outHeight() {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("%d-%d / %d줄", m.outTop+1, end, len(m.outLines))) + "\n")
-		return b.String() + help("↑↓ 한 줄  PgUp/PgDn 한 화면  Enter 메뉴로 돌아가기  q 종료")
+		b.WriteString(dimStyle.Render(words.Lines(m.outTop+1, end, len(m.outLines))) + "\n")
+		return b.String() + help(words.Help.LongOutput)
 	}
-	return b.String() + help("Enter 메뉴로 돌아가기  q 종료")
+	return b.String() + help(words.Help.Output)
 }
 
 func (m model) errorView() string {
-	if errors.Is(m.err, aws.ErrNotDeployed) {
-		return errStyle.Render("서버를 찾지 못했습니다.") + "\n\n" +
-			fmt.Sprintf("계정 %s (프로필 %s) 의 %s 리전에 %s 인스턴스가 없습니다.\n",
-				m.account, m.state.Profile, aws.Region(), aws.ServerName()) +
-			"아직 배포하지 않았거나, 다른 계정으로 로그인했을 수 있습니다.\n" +
-			help("Enter 다시 확인  Esc 프로필 변경  q 종료")
+	if errors.Is(m.err, core.ErrNotDeployed) {
+		return errStyle.Render(words.NotFound) + "\n\n" +
+			words.NotDeployed(m.account, m.state.Profile, core.Region(), core.ServerName()) + "\n" +
+			help(words.Help.NotDeployed)
 	}
-	return errStyle.Render(m.err.Error()) + "\n" +
-		help("Enter 또는 Esc 로 프로필 선택으로 돌아가기  q 종료")
+	return errStyle.Render(errorText(m.err)) + "\n" +
+		help(words.Help.Error)
 }
 
-func (m model) row(i int, label string) string {
+func (m model) row(i int, text string) string {
 	if i == m.cursor {
-		return cursorStyle.Render("> "+label) + "\n"
+		return cursorStyle.Render("> "+text) + "\n"
 	}
-	return "  " + label + "\n"
+	return "  " + text + "\n"
 }
 
 func help(s string) string { return "\n" + dimStyle.Render(s) + "\n" }
