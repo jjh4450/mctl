@@ -102,3 +102,11 @@ func TestParseSessionOutput(t *testing.T) {
 		t.Error("missing marker must not count as finished")
 	}
 }
+
+func TestBrowserCmdRefusesUnsafeLinks(t *testing.T) {
+	for _, bad := range []string{"", "http://github.com/a/b", "https://evil.example/a", "https://github.com/a/b & calc", "https://github.com/a/b?x=1"} {
+		if cmd := BrowserCmd(bad, "linux", false); cmd != nil {
+			t.Errorf("BrowserCmd(%q) should be nil", bad)
+		}
+	}
+}

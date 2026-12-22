@@ -16,7 +16,14 @@ import (
 
 // ErrLoginNeeded means the profile has no usable credentials: it was never signed in, or its
 // aws login session ran out. Running aws login for the profile fixes it.
-var ErrLoginNeeded = errors.New("AWS 로그인이 필요합니다")
+var ErrLoginNeeded = errors.New("AWS login needed")
+
+// LoginError is an ErrLoginNeeded with the reason the credentials could not be used.
+type LoginError struct{ Cause error }
+
+func (e *LoginError) Error() string        { return ErrLoginNeeded.Error() + ": " + e.Cause.Error() }
+func (e *LoginError) Is(target error) bool { return target == ErrLoginNeeded }
+func (e *LoginError) Unwrap() error        { return e.Cause }
 
 const callTimeout = 30 * time.Second
 
@@ -27,10 +34,10 @@ func loadConfig(ctx context.Context, profile string) (awssdk.Config, error) {
 	cfg, err := config.LoadDefaultConfig(ctx,
 		config.WithSharedConfigProfile(profile), config.WithRegion(Region()))
 	if err != nil {
-		return cfg, fmt.Errorf("%w: %v", ErrLoginNeeded, err)
+		return cfg, &LoginError{err}
 	}
 	if _, err := cfg.Credentials.Retrieve(ctx); err != nil {
-		return cfg, fmt.Errorf("%w: %v", ErrLoginNeeded, err)
+		return cfg, &LoginError{err}
 	}
 	return cfg, nil
 }

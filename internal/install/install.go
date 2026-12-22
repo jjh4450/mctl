@@ -1,22 +1,20 @@
-// Package install explains how to get the CLI tools this program shells out to.
+// Package install knows where the official install guides of the programs mctl runs are.
 package install
-
-import "fmt"
 
 const (
 	awsCLIGuide = "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
 	pluginDocs  = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
 )
 
-// Hint returns a message telling the user where the official install guide for bin is.
-func Hint(bin, goos string) string {
+// Guide returns the address of the install guide for bin on goos, or "" when there is none.
+func Guide(bin, goos string) string {
 	switch bin {
 	case "aws":
-		return fmt.Sprintf("aws CLI v2 가 필요합니다.\n  설치 안내: %s", awsCLIGuide)
+		return awsCLIGuide
 	case "session-manager-plugin":
-		return fmt.Sprintf("Session Manager 플러그인이 필요합니다.\n  설치 안내: %s", pluginGuide(goos))
+		return pluginGuide(goos)
 	}
-	return fmt.Sprintf("%s 를 찾을 수 없습니다.", bin)
+	return ""
 }
 
 func pluginGuide(goos string) string {

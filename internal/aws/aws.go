@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jjh4450/mctl/internal/install"
 )
 
 // Region is where the server runs. Override with MC_REGION.
@@ -63,7 +60,23 @@ func (s Server) Address() string {
 }
 
 // ErrNotDeployed means no instance carries the server's Name tag.
-var ErrNotDeployed = errors.New("서버 인스턴스가 없습니다. 아직 배포하지 않았거나 다른 계정에 로그인했습니다")
+var ErrNotDeployed = errors.New("no server instance")
+
+// ErrNoResult means the session ended before the command reported its exit status. The
+// connection was probably lost.
+var ErrNoResult = errors.New("no result from the remote command")
+
+// TimeoutError means a remote command did not finish within After.
+type TimeoutError struct{ After time.Duration }
+
+func (e *TimeoutError) Error() string { return "remote command timed out after " + e.After.String() }
+
+// ExitError means a remote command ended with a status other than 0.
+type ExitError struct{ Code int }
+
+func (e *ExitError) Error() string {
+	return "remote command exited with status " + strconv.Itoa(e.Code)
+}
 
 // Profiles returns the named profiles in the AWS config file. The default profile is excluded
 // because it can point at another account.
@@ -146,9 +159,6 @@ func OpenBrowser(url string) error {
 // from an AWS Settings project it ends in AccessDenied even for administrators, most likely
 // because of an organization policy, while sessions stay allowed.
 func RunRemote(profile, id, command string, timeout time.Duration) (string, error) {
-	if _, err := exec.LookPath("session-manager-plugin"); err != nil {
-		return "", errors.New(install.Hint("session-manager-plugin", runtime.GOOS))
-	}
 	params, err := json.Marshal(map[string][]string{"command": {sessionCommand(command)}})
 	if err != nil {
 		return "", err
@@ -175,7 +185,7 @@ func RunRemote(profile, id, command string, timeout time.Duration) (string, erro
 		runErr = cmd.Wait()
 	}
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("%s 안에 끝나지 않았습니다", timeout)
+		return "", &TimeoutError{timeout}
 	}
 
 	text, code, ok := parseSessionOutput(stdout.String())
@@ -187,10 +197,10 @@ func RunRemote(profile, id, command string, timeout time.Duration) (string, erro
 		if runErr != nil {
 			return "", runErr
 		}
-		return text, errors.New("명령 결과를 받지 못했습니다. 연결이 중간에 끊겼을 수 있습니다")
+		return text, ErrNoResult
 	}
 	if code != 0 {
-		return text, fmt.Errorf("명령이 종료 코드 %d 로 끝났습니다", code)
+		return text, &ExitError{code}
 	}
 	return text, nil
 }
